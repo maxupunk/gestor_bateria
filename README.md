@@ -5,6 +5,7 @@ Integração local (`gestor_bateria:` no `configuration.yaml`) que:
 1. **Mede a capacidade real** do banco (Ah) entre duas âncoras de SoC conhecidas.
 2. **Roda o teste de saúde** periódico com as outras regras suspensas.
 3. **Define a janela de operação**, até onde carregar e até onde descarregar, em três modos: Manual, Longevidade e Capacidade máxima.
+4. **Distribui a carga ao longo do dia**, com a menor corrente que ainda enche a bateria até a hora meta, e freia antes de o inversor esquentar.
 
 ## Método de medição
 O cálculo é: capacidade = Ah líquidos entre as âncoras ÷ diferença de SoC entre elas.
@@ -70,6 +71,28 @@ A histerese é de 3 pontos na carga e 5 pontos na descarga. As automações cons
 - `binary_sensor.gestor_bateria_carga_permitida`
 - `binary_sensor.gestor_bateria_descarga_permitida`
 
+## Carga distribuída
+Carregar sempre na corrente máxima enche a bateria no fim da manhã. O inversor esquenta no começo da tarde e corta a corrente sozinho, e à tarde a bateria já está cheia enquanto ainda sobra sol. O gestor controla a corrente de carga AC assim:
+
+1. **Quanto falta:** Ah até o limite de carga do dia, mais a margem (padrão 10%, no mínimo 5% da capacidade).
+2. **Quanto sol ainda vem:** mediana do excedente de cada hora nos últimos 14 dias, escalada pela previsão solar de hoje (Forecast.Solar) e corrigida pela medição atual na primeira hora.
+3. **Nível de água:** a menor corrente constante *L* tal que a soma de min(*L*, excedente previsto) até a hora meta (padrão 15h30) cubra o que falta. Nas horas de pouco sol o limite é o excedente; nas de muito sol, *L*.
+4. **Corrente aplicada:** min(*L*, excedente medido nos últimos 10 min + 2 A, corrente máxima, teto térmico), em degraus de 5 A. Fora do teste nunca carrega pela rede: sem excedente, a carga AC é pausada.
+5. **Freio térmico suave:** a partir de 50 °C a corrente desce 5 A a cada 10 min e só volta a subir depois de esfriar 3 °C. A proteção térmica dura (automação própria) continua independente.
+6. **EEPROM:** só grava quando o valor muda. Reduções por falta de sol ou por calor são imediatas, para não importar da rede. Reduções só porque sobra tempo esperam 1 h, aumentos esperam 20 min, e há histerese de 1,5 A no ritmo. O sensor `sensor.gestor_bateria_carga_gravacoes` conta as gravações do dia.
+
+Simulação com o excedente medido em dezembro, meta de 80% às 15h30:
+
+| Bateria de manhã | Antes (segue o excedente) | Distribuída |
+|---|---|---|
+| 60% | 40 A, cheia às 10h47 | 20 A, cheia às 13h05, 43% menos calor (I²·t) |
+| 45% | 40 A, cheia às 12h59 | 35 A, cheia às 13h39, 12% menos calor |
+| 30% | 40 A, não chega (75%) | igual: o sol do dia não basta |
+
+No teste de saúde, a fase de carga usa ritmo uniforme até meia hora antes do horário da descarga, com sol e rede, limitado à corrente do teste.
+
+O controle de carga só atua com a saída em Utility, com o modo do inversor em Automático, a gestão automática ligada e sem bloqueio térmico. A chave "Controlar a corrente de carga AC" desliga tudo isso; "Distribuir a carga ao longo do dia" desligada faz o gestor apenas seguir o excedente.
+
 ## Requisitos
 - Inversor integrado ao Home Assistant com selects de prioridade de saída (`Utility`/`SBU`), fonte de carga e corrente máxima de carga AC. O desenvolvimento foi feito com um Anenji 6200 W pela integração [dess_monitor_local](https://github.com/maxupunk/home-assistant-dess-monitor).
 - Sensores de tensão e corrente da bateria e contadores acumulados de Ah carregados e descarregados.
@@ -93,7 +116,7 @@ gestor_bateria:
     prioridade_saida: select.meu_inversor_output_priority
 ```
 
-As chaves de `entidades` são: `tensao`, `corrente_carga`, `corrente_descarga`, `ah_saida`, `ah_entrada`, `soc`, `sync`, `capacidade_vsoc`, `piso_vsoc`, `prioridade_saida`, `fonte_carga`, `corrente_max`, `potencia_rede`, `modo_operacao`, `gestao_automatica`, `bloqueio_termico`, `teto_termico`, `script_notificar`. Os valores padrão estão em [`const.py`](custom_components/gestor_bateria/const.py).
+As chaves de `entidades` são: `tensao`, `corrente_carga`, `corrente_descarga`, `ah_saida`, `ah_entrada`, `soc`, `sync`, `capacidade_vsoc`, `piso_vsoc`, `prioridade_saida`, `fonte_carga`, `corrente_max`, `potencia_rede`, `modo_operacao`, `gestao_automatica`, `bloqueio_termico`, `teto_termico`, `script_notificar`, `excedente` (W DC disponíveis para a bateria), `producao_solar`, `previsao_hoje` (kWh previstos para hoje), `temperatura_inversor`, `corrente_min_cfg` e `corrente_max_cfg`. Os valores padrão estão em [`const.py`](custom_components/gestor_bateria/const.py).
 
 Os ajustes (alvo do teste, horários, intervalos, limites manuais, modo da janela) ficam como entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria** e são restaurados ao reiniciar.
 

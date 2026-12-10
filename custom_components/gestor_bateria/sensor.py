@@ -17,7 +17,7 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
     async_add_entities([
         LimiteCarga(g), LimiteDescarga(g), Capacidade(g), Saude(g), EnergiaTotal(g),
         NecessidadeNoturna(g), FaseTeste(g), PrecisaoTeste(g), SocOcv(g), Repouso(g),
-        ProximaSync(g), ProximoTeste(g),
+        ProximaSync(g), ProximoTeste(g), CargaPlanejada(g), GravacoesHoje(g),
     ])
 
 
@@ -246,3 +246,49 @@ class ProximoTeste(_Base):
     @property
     def extra_state_attributes(self):
         return {"ultimo": self.gestor.dados.get("ultimo_teste")}
+
+
+class CargaPlanejada(_Base):
+    def __init__(self, g):
+        super().__init__(g, "carga_corrente", "Carga: corrente planejada", "mdi:current-dc", "A",
+                         SensorDeviceClass.CURRENT, SensorStateClass.MEASUREMENT, precisao=0)
+
+    @property
+    def native_value(self):
+        d = self.gestor.decisao_carga
+        return d.alvo_a if d else None
+
+    @property
+    def extra_state_attributes(self):
+        g = self.gestor
+        d = g.decisao_carga
+        perfil = g.dados.get("perfil_carga") or {}
+        base = {
+            "fator_previsao": round(g.fator_previsao(), 2),
+            "producao_tipica_kwh": perfil.get("producao_tipica_kwh"),
+            "perfil_excedente_w": perfil.get("excedente_w"),
+            "freio_termico": g.carga_est.freio_termico,
+            "ultimas_gravacoes": g.carga_est.historico[-8:],
+        }
+        if d is None:
+            return base
+        return {
+            "motivo": d.motivo,
+            "ritmo_necessario_a": d.plano_a,
+            "falta_ah": d.falta_ah,
+            "horas_ate_meta": d.horas,
+            "excedente_a": d.excedente_a,
+            "alcanca_so_com_sol": d.viavel,
+            **base,
+        }
+
+
+class GravacoesHoje(_Base):
+    def __init__(self, g):
+        super().__init__(g, "carga_gravacoes", "Carga: gravações no inversor hoje", "mdi:chip", None,
+                         estado=SensorStateClass.MEASUREMENT, precisao=0)
+
+    @property
+    def native_value(self):
+        c = self.gestor.carga_est
+        return c.gravacoes if c.dia == dt_util.now().date().isoformat() else 0

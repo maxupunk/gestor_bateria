@@ -13,6 +13,9 @@ Responsabilidades
 * Janela de operação (``core/limites.py``) com histerese, publicada como
   ``binary_sensor.gestor_bateria_carga_permitida`` / ``..._descarga_permitida``
   que as automações do inversor consultam.
+* Carga distribuída (``core/carga.py``): corrente de carga AC calculada pelo
+  "nível de água" sobre o excedente solar previsto, para encher até o limite de
+  carga na hora meta com a menor corrente possível; freio térmico suave.
 * Escritas no inversor só quando o valor muda (EEPROM) e nunca repetidas em
   menos de 5 min.
 """
@@ -50,7 +53,7 @@ from .const import (
     TENSAO_NOMINAL_CELULA,
     TENSAO_SEGURANCA_PADRAO,
 )
-from .core import capacidade, limites, ocv, teste
+from .core import capacidade, carga, limites, ocv, teste
 from .core.capacidade import FUNDO, TOPO, Ancora, Estimativa
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +64,8 @@ SIGMA_REL_MAXIMO_APLICAR = 0.05
 INTERVALO_MIN_REESCRITA = timedelta(minutes=5)
 NOITES_MINIMAS = 5
 VALIDADE_ESTIMATIVAS = timedelta(days=365)
+DIAS_PERFIL = 14
+JANELA_EXCEDENTE = timedelta(minutes=10)
 
 
 def _f(valor: Any) -> float | None:
@@ -109,6 +114,11 @@ class GestorBateria:
         self.descarga_permitida = True
         self.leitura: dict[str, Any] = {}
         self.soc_contado_teste: float | None = None
+        self.carga_est = carga.EstadoCarga()
+        self.decisao_carga: carga.DecisaoCarga | None = None
+        self.perfil_excedente: dict[int, float] = {}
+        self.producao_tipica_kwh: float | None = None
+        self._amostras_excedente: deque[tuple[datetime, float]] = deque(maxlen=60)
 
         self._contextos: deque[str] = deque(maxlen=200)
         self._ultima_escrita: dict[str, tuple[str, datetime]] = {}
@@ -133,6 +143,7 @@ class GestorBateria:
         self.dados.setdefault("intervalos_teste", [])
         self.dados.setdefault("instalado", _iso(dt_util.now()))
         self.teste = teste.EstadoTeste.from_dict(self.dados.get("teste"))
+        self.carga_est = carga.EstadoCarga.from_dict(self.dados.get("carga"))
 
         self._unsubs.append(
             async_track_time_interval(
@@ -163,6 +174,9 @@ class GestorBateria:
             async_track_time_change(self.hass, self._diario, hour=12, minute=5, second=0)
         )
         self._unsubs.append(
+            async_track_time_change(self.hass, self._madrugada, hour=4, minute=30, second=0)
+        )
+        self._unsubs.append(
             async_track_time_change(self.hass, self._de_hora_em_hora, minute=0, second=20)
         )
 
@@ -181,6 +195,7 @@ class GestorBateria:
 
     async def _apos_inicio(self, _event: Event | None = None) -> None:
         await self.async_calcular_necessidade()
+        await self.async_calcular_perfil()
         self._pronto = True
         await self._ciclo()
 
@@ -189,6 +204,7 @@ class GestorBateria:
     # ------------------------------------------------------------------
     def _snapshot(self) -> dict:
         self.dados["teste"] = self.teste.as_dict()
+        self.dados["carga"] = self.carga_est.as_dict()
         return self.dados
 
     def _salvar(self) -> None:
@@ -256,6 +272,8 @@ class GestorBateria:
             "potencia_rede": self._num("potencia_rede"),
             "cap_vsoc": self._num("capacidade_vsoc"),
             "teto_termico": self._num("teto_termico"),
+            "excedente": self._num("excedente"),
+            "temperatura": self._num("temperatura_inversor"),
             "bloqueio_termico": self._estado("bloqueio_termico") == "on",
         }
 
@@ -465,6 +483,9 @@ class GestorBateria:
         if now >= prox and now.hour == int(self.a("teste_hora_inicio")):
             await self.iniciar_teste("periódico")
 
+    async def _madrugada(self, _now: datetime) -> None:
+        await self.async_calcular_perfil()
+
     async def _diario(self, _now: datetime) -> None:
         await self.async_calcular_necessidade()
         await self._ciclo()
@@ -538,6 +559,55 @@ class GestorBateria:
             "calculado": _iso(dt_util.now()),
         }
         self._salvar()
+
+    # ------------------------------------------------------------------
+    # histórico: perfil do excedente solar por hora
+    # ------------------------------------------------------------------
+    async def async_calcular_perfil(self) -> None:
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+        except ImportError:  # pragma: no cover
+            return
+        ids = {self.ent["excedente"], self.ent["producao_solar"]}
+        fim = dt_util.start_of_local_day()
+        inicio = fim - timedelta(days=DIAS_PERFIL)
+        try:
+            stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass, inicio, fim, ids, "hour", None, {"mean"}
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Falha lendo estatísticas do excedente solar")
+            return
+
+        def horas(ent: str):
+            for row in stats.get(ent, []):
+                t = row.get("start")
+                t = dt_util.as_local(dt_util.utc_from_timestamp(t) if isinstance(t, (int, float)) else t)
+                m = _f(row.get("mean"))
+                if m is not None:
+                    yield t, m
+
+        self.perfil_excedente = carga.perfil_mediano([(t.hour, w) for t, w in horas(self.ent["excedente"])])
+        por_dia: dict[str, list[float]] = {}
+        for t, w in horas(self.ent["producao_solar"]):
+            por_dia.setdefault(t.date().isoformat(), []).append(w)
+        dias = [sum(v) / 1000.0 for v in por_dia.values() if len(v) >= 20]
+        self.producao_tipica_kwh = round(sorted(dias)[len(dias) // 2], 1) if len(dias) >= 3 else None
+        self.dados["perfil_carga"] = {
+            "excedente_w": {str(h): round(w) for h, w in sorted(self.perfil_excedente.items())},
+            "producao_tipica_kwh": self.producao_tipica_kwh,
+            "dias": len(dias),
+            "calculado": _iso(dt_util.now()),
+        }
+        self._salvar()
+
+    def fator_previsao(self) -> float:
+        return carga.fator_previsao(self._num("previsao_hoje"), self.producao_tipica_kwh)
+
+    def excedente_medio(self, agora: datetime) -> float | None:
+        recentes = [w for t, w in self._amostras_excedente if agora - t <= JANELA_EXCEDENTE]
+        return sum(recentes) / len(recentes) if recentes else None
 
     # ------------------------------------------------------------------
     # escrita no inversor
@@ -646,6 +716,10 @@ class GestorBateria:
             await self._processar_repouso_passivo(agora, L)
         await self._processar_teste(agora, L, sincronizou, ancora_topo)
         await self._processar_limites(L)
+        if L["excedente"] is not None:
+            self._amostras_excedente.append((agora, L["excedente"]))
+        if not self.teste.ativo:
+            await self._processar_carga(agora, L)
         self._salvar()
 
     async def _processar_sync(self, agora: datetime, L: dict) -> tuple[bool, dict | None]:
@@ -761,7 +835,16 @@ class GestorBateria:
             await self._concluir_teste(agora, L)
             return
         if saida.comando is not None:
-            await self._aplicar(saida.comando)
+            cmd = saida.comando
+            if (self.teste.fase == teste.CARREGANDO and not self.teste.pausado
+                    and cmd.corrente_carga is not None and self.a("carga_distribuida")):
+                d = self._planejar(agora, L, alvo=100.0, usar_rede=True,
+                                   hora_meta=float(self.a("teste_hora_descarga")) - 0.5,
+                                   maximo=min(cmd.corrente_carga, int(self.a("teste_corrente"))))
+                if d is not None:
+                    cmd = teste.Comando(cmd.prioridade_saida, cmd.fonte_carga,
+                                        d.corrente if d.corrente is not None else None)
+            await self._aplicar(cmd)
 
     async def _evento_teste(self, tipo: str, texto: str, L: dict) -> None:
         self._evento("teste", f"{tipo}: {texto}")
@@ -879,6 +962,69 @@ class GestorBateria:
             f"cerca de {kwh:.0f} quilowatts-hora, {saude:.0f} por cento da original.",
             alexa=True,
         )
+
+    def _planejar(self, agora: datetime, L: dict, alvo: float, usar_rede: bool = False,
+                  hora_meta: float | None = None, maximo: int | None = None) -> carga.DecisaoCarga | None:
+        if L["soc"] is None or L["tensao"] is None:
+            return None
+        cfg_max = _f(self._estado("corrente_max_cfg"))
+        cfg_min = _f(self._estado("corrente_min_cfg"))
+        corrente_max = int(maximo if maximo is not None else (cfg_max or 40))
+        teto = int(L["teto_termico"] or corrente_max)
+        entrada = carga.EntradaCarga(
+            agora=agora,
+            soc=L["soc"],
+            alvo_soc=alvo,
+            capacidade_ah=self.capacidade_de_trabalho(),
+            tensao=L["tensao"],
+            excedente_w=self.excedente_medio(agora),
+            perfil=self.perfil_excedente,
+            fator=self.fator_previsao(),
+            hora_meta=hora_meta if hora_meta is not None else float(self.a("carga_hora_meta")),
+            corrente_min=int(cfg_min or 5),
+            corrente_max=corrente_max,
+            teto_termico=teto,
+            temperatura=L["temperatura"],
+            temp_suave=float(self.a("carga_temp_suave")),
+            corrente_atual=int(L["corrente_max"]) if L["corrente_max"] is not None else None,
+            fonte_atual=L["fonte"],
+            margem=float(self.a("carga_margem")) / 100.0,
+            distribuir=bool(self.a("carga_distribuida")),
+            permitida=self.carga_permitida or usar_rede,
+            usar_rede=usar_rede,
+        )
+        d = carga.decidir(self.carga_est, entrada)
+        self.decisao_carga = d
+        for g in d.gravacoes:
+            _LOGGER.info("[gestor_bateria] carga: %s (%s)", g, d.motivo)
+        return d
+
+    def motivo_sem_controle_carga(self, L: dict) -> str | None:
+        if not self.a("controlar_carga"):
+            return "controle de carga desligado"
+        adm = self.override_admin()
+        if adm:
+            return adm
+        if L["prioridade"] != teste.UTILITY:
+            return "saída na bateria (SBU): sem carga AC"
+        if L["bloqueio_termico"]:
+            return "bloqueio térmico crítico"
+        if L["excedente"] is None or L["corrente_max"] is None or L["fonte"] is None:
+            return "sensores indisponíveis"
+        return None
+
+    async def _processar_carga(self, agora: datetime, L: dict) -> None:
+        motivo = self.motivo_sem_controle_carga(L)
+        if motivo:
+            self.decisao_carga = carga.DecisaoCarga(motivo=motivo)
+            return
+        d = self._planejar(agora, L, alvo=self.janela.carga_max)
+        if d is None:
+            return
+        if d.corrente is not None:
+            await self._selecionar(self.ent["corrente_max"], str(d.corrente), numerico=True)
+        if d.fonte is not None:
+            await self._selecionar(self.ent["fonte_carga"], d.fonte)
 
     async def _processar_limites(self, L: dict) -> None:
         nec = (self.dados.get("necessidade") or {}).get("pct")

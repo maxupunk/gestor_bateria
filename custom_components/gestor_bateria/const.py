@@ -29,6 +29,13 @@ ENTIDADES_PADRAO: dict[str, str] = {
     "bloqueio_termico": "input_boolean.inversor_bloqueio_termico_critico",
     "teto_termico": "input_number.inversor_limite_termico_carga",
     "script_notificar": "script.notificar_casa",
+    # carga distribuída
+    "excedente": "sensor.solar_excedente_disponivel_carga",  # W DC disponíveis para a bateria
+    "producao_solar": "sensor.solar_producao_total",
+    "previsao_hoje": "sensor.energy_production_today_2",  # Forecast.Solar, kWh
+    "temperatura_inversor": "sensor.anenji_6200w_inverter_inv_temperature",
+    "corrente_min_cfg": "input_number.inversor_corrente_minima_carga",
+    "corrente_max_cfg": "input_number.inversor_corrente_maxima_carga",
 }
 MODO_OPERACAO_AUTOMATICO = "Automático (Solar)"
 
@@ -54,11 +61,16 @@ AJUSTES_NUMERO: dict[str, tuple] = {
     "teste_hora_inicio": (10, 0, 23, 1, "h", "Teste periódico: hora de início da carga", "mdi:clock-start"),
     "teste_hora_descarga": (16, 0, 23, 1, "h", "Teste: descarga a partir de", "mdi:weather-sunset-down"),
     "teste_hora_fim_descarga": (9, 0, 23, 1, "h", "Teste: pausar a descarga às", "mdi:weather-sunset-up"),
+    "carga_hora_meta": (15.5, 10, 18, 0.5, "h", "Carga: terminar até", "mdi:clock-end"),
+    "carga_margem": (10, 0, 50, 5, "%", "Carga: margem sobre o que falta", "mdi:shield-plus-outline"),
+    "carga_temp_suave": (50, 40, 58, 1, "°C", "Carga: temperatura do freio suave", "mdi:thermometer-chevron-down"),
 }
 AJUSTES_CHAVE: dict[str, tuple] = {
     "gestao_limites": (True, "Aplicar limites de carga/descarga", "mdi:battery-sync"),
     "teste_periodico": (True, "Teste de saúde periódico", "mdi:calendar-refresh"),
     "aplicar_capacidade": (True, "Ajustar capacidade do vSoC automaticamente", "mdi:auto-fix"),
     "corrigir_soc_ocv": (True, "Corrigir o SoC pela OCV em repouso", "mdi:crosshairs-gps"),
+    "controlar_carga": (True, "Controlar a corrente de carga AC", "mdi:battery-charging-wireless"),
+    "carga_distribuida": (True, "Distribuir a carga ao longo do dia", "mdi:chart-bell-curve"),
 }
 AJUSTE_MODO_PADRAO = MODO_LONGEVIDADE

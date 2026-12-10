@@ -14,7 +14,7 @@ sys.path.insert(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "custom_components", "gestor_bateria"),
 )
 
-from core import capacidade, limites, ocv, teste  # noqa: E402
+from core import capacidade, carga, limites, ocv, teste  # noqa: E402
 from core.capacidade import FUNDO, TOPO, Ancora  # noqa: E402
 
 T0 = datetime(2026, 12, 9, 3, 35, tzinfo=timezone(timedelta(hours=-3)))
@@ -279,6 +279,106 @@ class TestDetectorRepouso(unittest.TestCase):
         d.atualizar(T0, 0.0, 48.0)
         d.atualizar(T0 + timedelta(hours=1), 12.0, 47.0)
         self.assertEqual(d.horas(T0 + timedelta(hours=2)), 0.0)
+
+
+# excedente típico medido (W médios por hora), dezembro/2026
+PERFIL = {7: 800, 8: 1600, 9: 2350, 10: 2650, 11: 2700, 12: 2750, 13: 2550, 14: 1050, 15: 70, 16: 30}
+
+
+class TestCargaDistribuida(unittest.TestCase):
+    def entrada(self, hora, soc, **kw):
+        base = dict(
+            agora=T0.replace(hour=int(hora), minute=int(60 * (hora % 1))), soc=soc, alvo_soc=80.0,
+            capacidade_ah=585.0, tensao=51.0, excedente_w=PERFIL.get(int(hora), 0), perfil=PERFIL,
+            fator=1.0, hora_meta=16.0, corrente_min=5, corrente_max=40, teto_termico=40,
+            temperatura=40.0, temp_suave=50.0, corrente_atual=40, fonte_atual=carga.FONTE_SOL_E_REDE,
+            margem=0.10,
+        )
+        base.update(kw)
+        return carga.EntradaCarga(**base)
+
+    def test_nivel_agua(self):
+        q = carga.SLOT_H
+        nivel, ok = carga.nivel_agua([(10, q), (10, q), (50, q), (50, q)], 30 * q * 2 + 10 * q * 2, 40)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(nivel, 30, delta=0.01)
+        nivel, ok = carga.nivel_agua([(10, q), (10, q)], 100, 40)
+        self.assertFalse(ok)
+        self.assertEqual(nivel, 40)
+
+    def test_pouca_necessidade_carrega_devagar(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(9, 60))
+        self.assertTrue(d.viavel)
+        self.assertLess(d.plano_a, 30)
+        self.assertEqual(d.corrente, carga.math.ceil(d.plano_a / 5) * 5)
+
+    def test_muita_necessidade_usa_o_maximo(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(8, 30))
+        self.assertFalse(d.viavel)
+        self.assertEqual(d.alvo_a, 30)  # limitado pelo excedente das 8h (1600 W ≈ 31 A)
+
+    def test_reducao_imediata_aumento_espera(self):
+        est = carga.EstadoCarga()
+        d = carga.decidir(est, self.entrada(9, 60, corrente_atual=40))
+        self.assertIsNotNone(d.corrente)
+        baixo = d.corrente
+        d = carga.decidir(est, self.entrada(9.25, 30, corrente_atual=baixo))
+        self.assertIsNone(d.corrente)  # aumento antes de 20 min
+        d = carga.decidir(est, self.entrada(9.75, 30, corrente_atual=baixo))
+        self.assertGreater(d.corrente, baixo)
+
+    def test_nuvem_reduz_ao_excedente(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(11, 30, excedente_w=900))
+        self.assertEqual(d.corrente, 15)  # 900 W / 51 V = 17,6 A (+2 de tolerância) → 15
+
+    def test_sem_excedente_pausa_e_retoma_com_atraso(self):
+        est = carga.EstadoCarga()
+        d = carga.decidir(est, self.entrada(11, 30, excedente_w=50))
+        self.assertEqual(d.fonte, carga.FONTE_SO_SOL)
+        d = carga.decidir(est, self.entrada(11.05, 30, excedente_w=2700, fonte_atual=carga.FONTE_SO_SOL))
+        self.assertIsNone(d.fonte)
+        d = carga.decidir(est, self.entrada(11.25, 30, excedente_w=2700, fonte_atual=carga.FONTE_SO_SOL))
+        self.assertEqual(d.fonte, carga.FONTE_SOL_E_REDE)
+
+    def test_limite_atingido(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(12, 80))
+        self.assertEqual(d.fonte, carga.FONTE_SO_SOL)
+        self.assertEqual(d.alvo_a, 0)
+
+    def test_freio_termico_suave(self):
+        est = carga.EstadoCarga()
+        d = carga.decidir(est, self.entrada(13, 30, temperatura=51.0, corrente_atual=40))
+        self.assertEqual(d.corrente, 35)
+        d = carga.decidir(est, self.entrada(13.1, 30, temperatura=51.0, corrente_atual=35))
+        self.assertIsNone(d.corrente)  # espera 10 min entre degraus
+        d = carga.decidir(est, self.entrada(13.5, 30, temperatura=48.5, corrente_atual=35))
+        self.assertIsNone(d.corrente)  # não sobe até esfriar 3 °C
+        d = carga.decidir(est, self.entrada(13.9, 30, temperatura=46.0, corrente_atual=35))
+        self.assertEqual(d.corrente, 40)
+
+    def test_teste_de_saude_usa_ritmo_uniforme_com_rede(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(12, 85, alvo_soc=100, hora_meta=15.5,
+                                                            excedente_w=0, usar_rede=True))
+        # 15% de 585 Ah = 87,8 Ah + reserva de 5% (29,3 Ah) = 117 Ah em 3,5 h = 33,4 A → 35 A
+        self.assertEqual(d.alvo_a, 35)
+
+    def test_seguir_excedente_sem_distribuir(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(10, 60, distribuir=False, corrente_atual=20))
+        self.assertEqual(d.alvo_a, 40)
+
+    def test_slots_alinhados_ao_quarto_de_hora(self):
+        slots = carga.slots_excedente({11: 1020, 12: 2040}, 11.9, 12.5, 1.0, None, 51.0)
+        self.assertAlmostEqual(slots[0][1], 0.1, places=6)
+        self.assertAlmostEqual(slots[0][0], 20.0)
+        self.assertAlmostEqual(slots[1][0], 40.0)
+        self.assertAlmostEqual(sum(d for _, d in slots), 0.6, places=6)
+
+    def test_perfil_e_fator(self):
+        perfil = carga.perfil_mediano([(10, 2000), (10, 3000), (10, 2500), (11, 100)])
+        self.assertEqual(perfil, {10: 2500})
+        self.assertEqual(carga.fator_previsao(15, 30), 0.5)
+        self.assertEqual(carga.fator_previsao(None, 30), 1.0)
+        self.assertEqual(carga.fator_previsao(100, 30), 1.5)
 
 
 if __name__ == "__main__":
