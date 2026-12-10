@@ -1,6 +1,6 @@
 # Gestor de Bateria
 
-Integração local (`gestor_bateria:` no `configuration.yaml`) que:
+Integração local, configurada pela interface do Home Assistant, que:
 
 1. **Mede a capacidade real** do banco (Ah) entre duas âncoras de SoC conhecidas.
 2. **Roda o teste de saúde** periódico com as outras regras suspensas.
@@ -112,26 +112,29 @@ O controle de carga só atua com a saída em Utility, com o modo do inversor em 
 - Para o vSoC (sincronização, capacidade e piso), as entidades do `dess_monitor_local`. Sem elas, o gestor mede e controla a janela, mas não ajusta o vSoC.
 
 ## Instalação
-**HACS:** em *Repositórios personalizados*, adicione este repositório como *Integração* e instale **Gestor de Bateria**.
+**HACS / Marketplace:** adicione este repositório como *Integração* em *Repositórios personalizados* e instale **Gestor de Bateria**.
 
 **Manual:** copie `custom_components/gestor_bateria` para `<config>/custom_components/`.
 
-Depois, configure no `configuration.yaml` e reinicie o Home Assistant:
+Reinicie o Home Assistant e adicione a integração em **Configurações → Dispositivos e serviços → Adicionar integração → Gestor de Bateria**:
 
-```yaml
-gestor_bateria:
-  celulas_serie: 15            # células LFP em série
-  capacidade_nominal_ah: 600   # capacidade de placa do banco
-  tensao_seguranca: 46.8       # V sob carga que encerra a descarga de teste
-  modo_operacao_automatico: "Automático (Solar)"  # opção do input_select que significa "sem comando manual"
-  entidades:                   # sobrescreva só o que for diferente do padrão
-    tensao: sensor.meu_inversor_battery_voltage
-    prioridade_saida: select.meu_inversor_output_priority
-```
+1. **Banco de baterias:** células LFP em série, capacidade nominal, tensão de segurança sob carga (encerra a descarga de teste) e a opção do seletor de modo do inversor que significa "automático" (qualquer outra é tratada como comando manual do administrador).
+2. **Entidades de origem**, em seções (bateria, vSoC, inversor, administração, solar). Campo vazio usa o padrão de [`const.py`](custom_components/gestor_bateria/const.py), feito para o Anenji com o `dess_monitor_local`.
 
-As chaves de `entidades` são: `tensao`, `corrente_carga`, `corrente_descarga`, `ah_saida`, `ah_entrada`, `soc`, `sync`, `capacidade_vsoc`, `piso_vsoc`, `prioridade_saida`, `fonte_carga`, `corrente_max`, `potencia_rede`, `modo_operacao`, `gestao_automatica`, `bloqueio_termico`, `teto_termico`, `script_notificar`, `excedente` (W DC disponíveis para a bateria), `producao_solar`, `previsao_hoje` (kWh previstos para hoje), `previsao_potencia` (W previstos agora, usado só pelo histórico), `temperatura_inversor`, `corrente_min_cfg` e `corrente_max_cfg`. Os valores padrão estão em [`const.py`](custom_components/gestor_bateria/const.py).
+Uma configuração antiga `gestor_bateria:` no `configuration.yaml` é importada uma única vez para a interface, e um aviso em *Reparos* pede para remover o bloco.
 
-Os ajustes (alvo do teste, horários, intervalos, limites manuais, modo da janela) ficam como entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria** e são restaurados ao reiniciar.
+### Opções
+Em **Configurações → Dispositivos e serviços → Gestor de Bateria → Configurar**, a tela inicial mostra a fase do teste, a capacidade, a saúde, o último e o próximo teste, a próxima sincronização 100% e a janela de uso atual. O menu leva a:
+
+| Tela | O que ajusta |
+|---|---|
+| Teste de saúde e agenda | teste periódico, intervalo, hora de início da carga, janela da descarga, alvo, corrente, repouso da OCV, intervalo da sincronização, ajuste automático da capacidade e correção do SoC pela OCV |
+| Janela de carga e descarga | modo (Longevidade, Capacidade máxima, Manual), limites manuais, mínimo seguro, piso e teto da longevidade, margem da noite |
+| Carga distribuída | controle da corrente AC, distribuição, hora meta, margem, temperatura do freio suave |
+| Banco de baterias | dados do banco (recarrega a integração) |
+| Entidades de origem | mapeamento das entidades (recarrega a integração) |
+
+Os ajustes das três primeiras telas são as mesmas entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria**: mudar numa tela ou no painel dá no mesmo, e os valores são restaurados ao reiniciar.
 
 ## Desenvolvimento
 A lógica fica em `core/`, sem dependência do Home Assistant, e é testada isoladamente:

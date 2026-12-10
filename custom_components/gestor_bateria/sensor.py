@@ -10,9 +10,7 @@ from .entidade import EntidadeGestor
 from .gestor import _dt
 
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    if discovery_info is None:
-        return
+async def async_setup_entry(hass, entry, async_add_entities):
     g = hass.data[DOMAIN]
     async_add_entities([
         LimiteCarga(g), LimiteDescarga(g), Capacidade(g), Saude(g), EnergiaTotal(g),

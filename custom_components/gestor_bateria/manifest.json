@@ -1,11 +1,10 @@
 {
   "domain": "gestor_bateria",
   "name": "Gestor de Bateria",
-  "version": "1.3.0",
-  "documentation": "https://github.com/maxupunk/gestor_bateria",
   "codeowners": [
     "@maxupunk"
   ],
+  "config_flow": true,
   "dependencies": [
     "recorder"
   ],
@@ -16,7 +15,11 @@
     "input_number",
     "script"
   ],
+  "documentation": "https://github.com/maxupunk/gestor_bateria",
+  "integration_type": "service",
   "iot_class": "calculated",
+  "issue_tracker": "https://github.com/maxupunk/gestor_bateria/issues",
   "requirements": [],
-  "issue_tracker": "https://github.com/maxupunk/gestor_bateria/issues"
+  "single_config_entry": true,
+  "version": "1.4.0"
 }

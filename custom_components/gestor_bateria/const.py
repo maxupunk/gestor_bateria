@@ -9,7 +9,7 @@ STORE_VERSAO = 1
 STORE_CHAVE = DOMAIN
 INTERVALO_CICLO_S = 30
 
-# Entidades de origem (configuráveis em configuration.yaml → gestor_bateria:)
+# Entidades de origem (configuráveis nas opções da integração)
 ENTIDADES_PADRAO: dict[str, str] = {
     "tensao": "sensor.anenji_6200w_battery_voltage",
     "corrente_carga": "sensor.anenji_6200w_battery_charge_current",
@@ -40,7 +40,7 @@ ENTIDADES_PADRAO: dict[str, str] = {
 }
 MODO_OPERACAO_AUTOMATICO = "Automático (Solar)"
 
-# Parâmetros fixos do banco (configuráveis no YAML)
+# Parâmetros do banco (configuráveis nas opções da integração)
 CELULAS_PADRAO = 15
 CAPACIDADE_NOMINAL_PADRAO = 600.0
 TENSAO_NOMINAL_CELULA = 3.2
@@ -75,3 +75,31 @@ AJUSTES_CHAVE: dict[str, tuple] = {
     "carga_distribuida": (True, "Distribuir a carga ao longo do dia", "mdi:chart-bell-curve"),
 }
 AJUSTE_MODO_PADRAO = MODO_LONGEVIDADE
+
+TITULO = "Gestor de Bateria"
+
+# Telas de opções: ajustes por assunto (todos são entidades do dispositivo)
+GRUPOS_AJUSTES: dict[str, tuple[str, ...]] = {
+    "teste": (
+        "teste_periodico", "intervalo_teste", "teste_hora_inicio", "teste_hora_descarga",
+        "teste_hora_fim_descarga", "teste_soc_alvo", "teste_corrente", "repouso_horas",
+        "intervalo_sincronizacao", "aplicar_capacidade", "corrigir_soc_ocv",
+    ),
+    "limites": (
+        "gestao_limites", "modo_limites", "carga_max_manual", "descarga_min_manual", "soc_min_seguro",
+        "piso_longevidade", "teto_longevidade", "margem_noite",
+    ),
+    "carga": ("controlar_carga", "carga_distribuida", "carga_hora_meta", "carga_margem", "carga_temp_suave"),
+}
+
+# Tela de entidades: seções
+GRUPOS_ENTIDADES: dict[str, tuple[str, ...]] = {
+    "bateria": ("tensao", "corrente_carga", "corrente_descarga", "ah_saida", "ah_entrada", "soc"),
+    "vsoc": ("sync", "capacidade_vsoc", "piso_vsoc"),
+    "inversor": (
+        "prioridade_saida", "fonte_carga", "corrente_max", "potencia_rede", "temperatura_inversor",
+        "corrente_min_cfg", "corrente_max_cfg",
+    ),
+    "administracao": ("modo_operacao", "gestao_automatica", "bloqueio_termico", "teto_termico", "script_notificar"),
+    "solar": ("excedente", "producao_solar", "previsao_hoje", "previsao_potencia"),
+}

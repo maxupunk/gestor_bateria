@@ -1,0 +1,213 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Gestor de Bateria",
+        "description": "Dados do banco de baterias. Depois você escolhe as entidades do inversor.",
+        "data": {
+          "celulas_serie": "Células LFP em série",
+          "capacidade_nominal_ah": "Capacidade nominal do banco",
+          "tensao_seguranca": "Tensão de segurança sob carga",
+          "modo_operacao_automatico": "Opção do modo do inversor que significa \"automático\""
+        },
+        "data_description": {
+          "tensao_seguranca": "A descarga de teste termina se a tensão sob carga cair até aqui.",
+          "modo_operacao_automatico": "Qualquer outra opção do seletor de modo é tratada como comando manual do administrador e suspende o gestor."
+        }
+      },
+      "entidades": {
+        "title": "Entidades de origem",
+        "description": "Campos vazios usam o padrão do Anenji/dess_monitor_local.",
+        "sections": {
+          "bateria": {
+            "name": "Bateria",
+            "data": {
+              "tensao": "Tensão da bateria",
+              "corrente_carga": "Corrente de carga",
+              "corrente_descarga": "Corrente de descarga",
+              "ah_saida": "Contador de Ah descarregados",
+              "ah_entrada": "Contador de Ah carregados",
+              "soc": "SoC (%)"
+            }
+          },
+          "vsoc": {
+            "name": "vSoC (dess_monitor_local)",
+            "data": {
+              "sync": "Última sincronização 100% do vSoC",
+              "capacidade_vsoc": "Capacidade do vSoC (Ah)",
+              "piso_vsoc": "Piso de descarga do vSoC"
+            }
+          },
+          "inversor": {
+            "name": "Inversor",
+            "data": {
+              "prioridade_saida": "Prioridade de saída (Utility/SBU)",
+              "fonte_carga": "Fonte de carga",
+              "corrente_max": "Corrente máxima de carga AC",
+              "potencia_rede": "Potência vinda da rede",
+              "temperatura_inversor": "Temperatura do inversor",
+              "corrente_min_cfg": "Corrente mínima de carga (ajuste)",
+              "corrente_max_cfg": "Corrente máxima de carga (ajuste)"
+            }
+          },
+          "administracao": {
+            "name": "Administração e proteção",
+            "data": {
+              "modo_operacao": "Modo de operação do inversor",
+              "gestao_automatica": "Gestão automática ligada",
+              "bloqueio_termico": "Bloqueio térmico crítico",
+              "teto_termico": "Teto térmico de corrente",
+              "script_notificar": "Script de notificação"
+            }
+          },
+          "solar": {
+            "name": "Solar e previsão",
+            "data": {
+              "excedente": "Excedente solar para a bateria (W)",
+              "producao_solar": "Produção solar (W)",
+              "previsao_hoje": "Previsão solar de hoje (kWh)",
+              "previsao_potencia": "Previsão solar agora (W)"
+            }
+          }
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "O Gestor de Bateria já está configurado.",
+      "single_instance_allowed": "Só é permitida uma instância."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Gestor de Bateria",
+        "description": "**Agora:** teste {fase} · capacidade {capacidade} · saúde {saude}\n\n**Último teste:** {ultimo_teste}\n**Próximo teste:** {proximo_teste}\n**Próxima sincronização 100%:** {proxima_sync}\n**Janela de uso:** {janela} · modo {modo}",
+        "menu_options": {
+          "teste": "Teste de saúde e agenda",
+          "limites": "Janela de carga e descarga",
+          "carga": "Carga distribuída",
+          "banco": "Banco de baterias",
+          "entidades": "Entidades de origem"
+        }
+      },
+      "teste": {
+        "title": "Teste de saúde e agenda",
+        "description": "Próximo teste: {proximo_teste} · último: {ultimo_teste} · próxima sincronização: {proxima_sync}.\n\nO teste carrega até 100% a partir da hora de início, espera o horário da descarga, descarrega até o alvo (pausando fora da janela) e mede a OCV em repouso.",
+        "data": {
+          "teste_periodico": "Teste de saúde periódico",
+          "intervalo_teste": "Intervalo do teste de saúde",
+          "teste_hora_inicio": "Teste periódico: hora de início da carga",
+          "teste_hora_descarga": "Teste: descarga a partir de",
+          "teste_hora_fim_descarga": "Teste: pausar a descarga às",
+          "teste_soc_alvo": "Teste: descarregar até",
+          "teste_corrente": "Teste: corrente de carga",
+          "repouso_horas": "Repouso para medir a OCV",
+          "intervalo_sincronizacao": "Intervalo da sincronização 100%",
+          "aplicar_capacidade": "Ajustar capacidade do vSoC automaticamente",
+          "corrigir_soc_ocv": "Corrigir o SoC pela OCV em repouso"
+        }
+      },
+      "limites": {
+        "title": "Janela de carga e descarga",
+        "description": "Janela atual: {janela}.",
+        "data": {
+          "gestao_limites": "Aplicar limites de carga/descarga",
+          "modo_limites": "Modo de uso da bateria",
+          "carga_max_manual": "Carga máxima (manual)",
+          "descarga_min_manual": "Descarga mínima (manual)",
+          "soc_min_seguro": "Mínimo seguro",
+          "piso_longevidade": "Piso da longevidade",
+          "teto_longevidade": "Teto da longevidade",
+          "margem_noite": "Margem sobre a noite típica"
+        }
+      },
+      "carga": {
+        "title": "Carga distribuída",
+        "description": "Controla a corrente de carga AC pelo excedente solar, espalhando a carga até a hora meta.",
+        "data": {
+          "controlar_carga": "Controlar a corrente de carga AC",
+          "carga_distribuida": "Distribuir a carga ao longo do dia",
+          "carga_hora_meta": "Carga: terminar até",
+          "carga_margem": "Carga: margem sobre o que falta",
+          "carga_temp_suave": "Carga: temperatura do freio suave"
+        }
+      },
+      "banco": {
+        "title": "Banco de baterias",
+        "description": "Mudar estes dados recarrega a integração.",
+        "data": {
+          "celulas_serie": "Células LFP em série",
+          "capacidade_nominal_ah": "Capacidade nominal do banco",
+          "tensao_seguranca": "Tensão de segurança sob carga",
+          "modo_operacao_automatico": "Opção do modo do inversor que significa \"automático\""
+        },
+        "data_description": {
+          "tensao_seguranca": "A descarga de teste termina se a tensão sob carga cair até aqui.",
+          "modo_operacao_automatico": "Qualquer outra opção do seletor de modo é tratada como comando manual do administrador e suspende o gestor."
+        }
+      },
+      "entidades": {
+        "title": "Entidades de origem",
+        "description": "Campos vazios usam o padrão. Mudar recarrega a integração.",
+        "sections": {
+          "bateria": {
+            "name": "Bateria",
+            "data": {
+              "tensao": "Tensão da bateria",
+              "corrente_carga": "Corrente de carga",
+              "corrente_descarga": "Corrente de descarga",
+              "ah_saida": "Contador de Ah descarregados",
+              "ah_entrada": "Contador de Ah carregados",
+              "soc": "SoC (%)"
+            }
+          },
+          "vsoc": {
+            "name": "vSoC (dess_monitor_local)",
+            "data": {
+              "sync": "Última sincronização 100% do vSoC",
+              "capacidade_vsoc": "Capacidade do vSoC (Ah)",
+              "piso_vsoc": "Piso de descarga do vSoC"
+            }
+          },
+          "inversor": {
+            "name": "Inversor",
+            "data": {
+              "prioridade_saida": "Prioridade de saída (Utility/SBU)",
+              "fonte_carga": "Fonte de carga",
+              "corrente_max": "Corrente máxima de carga AC",
+              "potencia_rede": "Potência vinda da rede",
+              "temperatura_inversor": "Temperatura do inversor",
+              "corrente_min_cfg": "Corrente mínima de carga (ajuste)",
+              "corrente_max_cfg": "Corrente máxima de carga (ajuste)"
+            }
+          },
+          "administracao": {
+            "name": "Administração e proteção",
+            "data": {
+              "modo_operacao": "Modo de operação do inversor",
+              "gestao_automatica": "Gestão automática ligada",
+              "bloqueio_termico": "Bloqueio térmico crítico",
+              "teto_termico": "Teto térmico de corrente",
+              "script_notificar": "Script de notificação"
+            }
+          },
+          "solar": {
+            "name": "Solar e previsão",
+            "data": {
+              "excedente": "Excedente solar para a bateria (W)",
+              "producao_solar": "Produção solar (W)",
+              "previsao_hoje": "Previsão solar de hoje (kWh)",
+              "previsao_potencia": "Previsão solar agora (W)"
+            }
+          }
+        }
+      }
+    }
+  },
+  "issues": {
+    "yaml_migrado": {
+      "title": "Configuração do Gestor de Bateria migrada para a interface",
+      "description": "A configuração `gestor_bateria:` do configuration.yaml foi importada para Configurações → Dispositivos e serviços → Gestor de Bateria. Remova o bloco do configuration.yaml e reinicie o Home Assistant; mudanças nele não são mais lidas."
+    }
+  }
+}

@@ -7,9 +7,7 @@ from .const import AJUSTES_NUMERO, DOMAIN
 from .entidade import EntidadeGestor
 
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    if discovery_info is None:
-        return
+async def async_setup_entry(hass, entry, async_add_entities):
     gestor = hass.data[DOMAIN]
     async_add_entities(AjusteNumero(gestor, chave, *spec) for chave, spec in AJUSTES_NUMERO.items())
 

@@ -9,9 +9,7 @@ from .core.limites import MODOS
 from .entidade import EntidadeGestor
 
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    if discovery_info is None:
-        return
+async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([ModoLimites(hass.data[DOMAIN])])
 
 

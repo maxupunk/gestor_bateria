@@ -1,0 +1,213 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Gestor de Bateria",
+        "description": "Battery bank data. Next you pick the inverter entities.",
+        "data": {
+          "celulas_serie": "LFP cells in series",
+          "capacidade_nominal_ah": "Bank nominal capacity",
+          "tensao_seguranca": "Safety voltage under load",
+          "modo_operacao_automatico": "Inverter mode option meaning \"automatic\""
+        },
+        "data_description": {
+          "tensao_seguranca": "The test discharge stops if the voltage under load drops to this value.",
+          "modo_operacao_automatico": "Any other option of the mode selector counts as a manual admin command and suspends the manager."
+        }
+      },
+      "entidades": {
+        "title": "Source entities",
+        "description": "Empty fields use the Anenji/dess_monitor_local defaults.",
+        "sections": {
+          "bateria": {
+            "name": "Battery",
+            "data": {
+              "tensao": "Battery voltage",
+              "corrente_carga": "Charge current",
+              "corrente_descarga": "Discharge current",
+              "ah_saida": "Discharged Ah counter",
+              "ah_entrada": "Charged Ah counter",
+              "soc": "SoC (%)"
+            }
+          },
+          "vsoc": {
+            "name": "vSoC (dess_monitor_local)",
+            "data": {
+              "sync": "Last vSoC 100% sync",
+              "capacidade_vsoc": "vSoC capacity (Ah)",
+              "piso_vsoc": "vSoC discharge floor"
+            }
+          },
+          "inversor": {
+            "name": "Inverter",
+            "data": {
+              "prioridade_saida": "Output priority (Utility/SBU)",
+              "fonte_carga": "Charge source",
+              "corrente_max": "Max AC charge current",
+              "potencia_rede": "Grid input power",
+              "temperatura_inversor": "Inverter temperature",
+              "corrente_min_cfg": "Min charge current (setting)",
+              "corrente_max_cfg": "Max charge current (setting)"
+            }
+          },
+          "administracao": {
+            "name": "Administration and protection",
+            "data": {
+              "modo_operacao": "Inverter operating mode",
+              "gestao_automatica": "Automatic management on",
+              "bloqueio_termico": "Critical thermal lock",
+              "teto_termico": "Thermal current ceiling",
+              "script_notificar": "Notification script"
+            }
+          },
+          "solar": {
+            "name": "Solar and forecast",
+            "data": {
+              "excedente": "Solar surplus for the battery (W)",
+              "producao_solar": "Solar production (W)",
+              "previsao_hoje": "Solar forecast today (kWh)",
+              "previsao_potencia": "Solar forecast now (W)"
+            }
+          }
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Battery Manager is already configured.",
+      "single_instance_allowed": "Only one instance is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Gestor de Bateria",
+        "description": "**Now:** test {fase} · capacity {capacidade} · health {saude}\n\n**Last test:** {ultimo_teste}\n**Next test:** {proximo_teste}\n**Next 100% sync:** {proxima_sync}\n**Usage window:** {janela} · mode {modo}",
+        "menu_options": {
+          "teste": "Health test and schedule",
+          "limites": "Charge/discharge window",
+          "carga": "Distributed charging",
+          "banco": "Battery bank",
+          "entidades": "Source entities"
+        }
+      },
+      "teste": {
+        "title": "Health test and schedule",
+        "description": "Next test: {proximo_teste} · last: {ultimo_teste} · next sync: {proxima_sync}.\n\nThe test charges to 100% from the start hour, waits for the discharge window, discharges to the target (pausing outside the window) and reads the rested OCV.",
+        "data": {
+          "teste_periodico": "Periodic health test",
+          "intervalo_teste": "Health test interval",
+          "teste_hora_inicio": "Periodic test: charge start hour",
+          "teste_hora_descarga": "Test: discharge from",
+          "teste_hora_fim_descarga": "Test: pause discharge at",
+          "teste_soc_alvo": "Test: discharge down to",
+          "teste_corrente": "Test: charge current",
+          "repouso_horas": "Rest before OCV reading",
+          "intervalo_sincronizacao": "100% sync interval",
+          "aplicar_capacidade": "Adjust vSoC capacity automatically",
+          "corrigir_soc_ocv": "Correct SoC from rested OCV"
+        }
+      },
+      "limites": {
+        "title": "Charge/discharge window",
+        "description": "Current window: {janela}.",
+        "data": {
+          "gestao_limites": "Apply charge/discharge limits",
+          "modo_limites": "Battery usage mode",
+          "carga_max_manual": "Max charge (manual)",
+          "descarga_min_manual": "Min discharge (manual)",
+          "soc_min_seguro": "Safe minimum",
+          "piso_longevidade": "Longevity floor",
+          "teto_longevidade": "Longevity ceiling",
+          "margem_noite": "Margin over typical night"
+        }
+      },
+      "carga": {
+        "title": "Distributed charging",
+        "description": "Controls the AC charge current from the solar surplus, spreading the charge until the target hour.",
+        "data": {
+          "controlar_carga": "Control AC charge current",
+          "carga_distribuida": "Spread charging over the day",
+          "carga_hora_meta": "Charge: finish by",
+          "carga_margem": "Charge: margin over remaining",
+          "carga_temp_suave": "Charge: soft thermal brake temperature"
+        }
+      },
+      "banco": {
+        "title": "Battery bank",
+        "description": "Changing these reloads the integration.",
+        "data": {
+          "celulas_serie": "LFP cells in series",
+          "capacidade_nominal_ah": "Bank nominal capacity",
+          "tensao_seguranca": "Safety voltage under load",
+          "modo_operacao_automatico": "Inverter mode option meaning \"automatic\""
+        },
+        "data_description": {
+          "tensao_seguranca": "The test discharge stops if the voltage under load drops to this value.",
+          "modo_operacao_automatico": "Any other option of the mode selector counts as a manual admin command and suspends the manager."
+        }
+      },
+      "entidades": {
+        "title": "Source entities",
+        "description": "Empty fields use the default. Changing reloads the integration.",
+        "sections": {
+          "bateria": {
+            "name": "Battery",
+            "data": {
+              "tensao": "Battery voltage",
+              "corrente_carga": "Charge current",
+              "corrente_descarga": "Discharge current",
+              "ah_saida": "Discharged Ah counter",
+              "ah_entrada": "Charged Ah counter",
+              "soc": "SoC (%)"
+            }
+          },
+          "vsoc": {
+            "name": "vSoC (dess_monitor_local)",
+            "data": {
+              "sync": "Last vSoC 100% sync",
+              "capacidade_vsoc": "vSoC capacity (Ah)",
+              "piso_vsoc": "vSoC discharge floor"
+            }
+          },
+          "inversor": {
+            "name": "Inverter",
+            "data": {
+              "prioridade_saida": "Output priority (Utility/SBU)",
+              "fonte_carga": "Charge source",
+              "corrente_max": "Max AC charge current",
+              "potencia_rede": "Grid input power",
+              "temperatura_inversor": "Inverter temperature",
+              "corrente_min_cfg": "Min charge current (setting)",
+              "corrente_max_cfg": "Max charge current (setting)"
+            }
+          },
+          "administracao": {
+            "name": "Administration and protection",
+            "data": {
+              "modo_operacao": "Inverter operating mode",
+              "gestao_automatica": "Automatic management on",
+              "bloqueio_termico": "Critical thermal lock",
+              "teto_termico": "Thermal current ceiling",
+              "script_notificar": "Notification script"
+            }
+          },
+          "solar": {
+            "name": "Solar and forecast",
+            "data": {
+              "excedente": "Solar surplus for the battery (W)",
+              "producao_solar": "Solar production (W)",
+              "previsao_hoje": "Solar forecast today (kWh)",
+              "previsao_potencia": "Solar forecast now (W)"
+            }
+          }
+        }
+      }
+    }
+  },
+  "issues": {
+    "yaml_migrado": {
+      "title": "Battery Manager configuration moved to the UI",
+      "description": "The `gestor_bateria:` configuration in configuration.yaml was imported into Settings → Devices & services → Battery Manager. Remove the block from configuration.yaml and restart Home Assistant; changes there are no longer read."
+    }
+  }
+}
