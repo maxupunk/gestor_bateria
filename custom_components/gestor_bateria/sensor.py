@@ -266,6 +266,7 @@ class CargaPlanejada(_Base):
         base = {
             "fator_previsao": round(g.fator_previsao(), 2),
             "producao_tipica_kwh": perfil.get("producao_tipica_kwh"),
+            "calibracao_previsao": perfil.get("calibracao_previsao"),
             "perfil_excedente_w": perfil.get("excedente_w"),
             "freio_termico": g.carga_est.freio_termico,
             "ultimas_gravacoes": g.carga_est.historico[-8:],

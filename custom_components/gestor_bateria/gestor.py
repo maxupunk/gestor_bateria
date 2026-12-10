@@ -66,6 +66,9 @@ NOITES_MINIMAS = 5
 VALIDADE_ESTIMATIVAS = timedelta(days=365)
 DIAS_PERFIL = 14
 JANELA_EXCEDENTE = timedelta(minutes=10)
+# Reduções olham também a média curta: com nuvem a média de 10 min atrasa e o
+# carregador puxa da rede (backtest: 0,37 → 0,11 kWh/dia importados).
+JANELA_EXCEDENTE_RAPIDA = timedelta(minutes=3)
 
 
 def _f(valor: Any) -> float | None:
@@ -118,6 +121,8 @@ class GestorBateria:
         self.decisao_carga: carga.DecisaoCarga | None = None
         self.perfil_excedente: dict[int, float] = {}
         self.producao_tipica_kwh: float | None = None
+        self.calibracao_previsao: float | None = None
+        self._aviso_cheia_dia: str | None = None
         self._amostras_excedente: deque[tuple[datetime, float]] = deque(maxlen=60)
 
         self._contextos: deque[str] = deque(maxlen=200)
@@ -570,6 +575,8 @@ class GestorBateria:
         except ImportError:  # pragma: no cover
             return
         ids = {self.ent["excedente"], self.ent["producao_solar"]}
+        if self.ent.get("previsao_potencia"):
+            ids.add(self.ent["previsao_potencia"])
         fim = dt_util.start_of_local_day()
         inicio = fim - timedelta(days=DIAS_PERFIL)
         try:
@@ -592,22 +599,36 @@ class GestorBateria:
         por_dia: dict[str, list[float]] = {}
         for t, w in horas(self.ent["producao_solar"]):
             por_dia.setdefault(t.date().isoformat(), []).append(w)
-        dias = [sum(v) / 1000.0 for v in por_dia.values() if len(v) >= 20]
+        real = {d: sum(v) / 1000.0 for d, v in por_dia.items() if len(v) >= 20}
+        dias = list(real.values())
         self.producao_tipica_kwh = round(sorted(dias)[len(dias) // 2], 1) if len(dias) >= 3 else None
+        prev_dia: dict[str, list[float]] = {}
+        if self.ent.get("previsao_potencia"):
+            for t, w in horas(self.ent["previsao_potencia"]):
+                prev_dia.setdefault(t.date().isoformat(), []).append(w)
+        self.calibracao_previsao = carga.calibracao_previsao(
+            [(real[d], sum(v) / 1000.0) for d, v in prev_dia.items() if d in real and len(v) >= 20]
+        )
         self.dados["perfil_carga"] = {
             "excedente_w": {str(h): round(w) for h, w in sorted(self.perfil_excedente.items())},
             "producao_tipica_kwh": self.producao_tipica_kwh,
+            "calibracao_previsao": self.calibracao_previsao,
             "dias": len(dias),
             "calculado": _iso(dt_util.now()),
         }
         self._salvar()
 
     def fator_previsao(self) -> float:
-        return carga.fator_previsao(self._num("previsao_hoje"), self.producao_tipica_kwh)
+        return carga.fator_previsao(self._num("previsao_hoje"), self.producao_tipica_kwh, self.calibracao_previsao)
 
     def excedente_medio(self, agora: datetime) -> float | None:
-        recentes = [w for t, w in self._amostras_excedente if agora - t <= JANELA_EXCEDENTE]
-        return sum(recentes) / len(recentes) if recentes else None
+        """Menor entre as médias de 10 min (estável para subir) e 3 min (rápida para descer)."""
+        medias = []
+        for janela in (JANELA_EXCEDENTE, JANELA_EXCEDENTE_RAPIDA):
+            v = [w for t, w in self._amostras_excedente if agora - t <= janela]
+            if v:
+                medias.append(sum(v) / len(v))
+        return min(medias) if medias else None
 
     # ------------------------------------------------------------------
     # escrita no inversor
@@ -1025,6 +1046,14 @@ class GestorBateria:
             await self._selecionar(self.ent["corrente_max"], str(d.corrente), numerico=True)
         if d.fonte is not None:
             await self._selecionar(self.ent["fonte_carga"], d.fonte)
+            dia = agora.date().isoformat()
+            if d.fonte == carga.FONTE_SO_SOL and d.motivo == "limite de carga atingido" and self._aviso_cheia_dia != dia:
+                self._aviso_cheia_dia = dia
+                await self._notificar(
+                    "Inversor - Bateria Cheia",
+                    f"🔋 Bateria em {L['soc']:.0f}% (limite de carga {self.janela.carga_max:.0f}%, "
+                    f"{self.janela.motivo}). Carga AC pausada (Only PV).",
+                )
 
     async def _processar_limites(self, L: dict) -> None:
         nec = (self.dados.get("necessidade") or {}).get("pct")

@@ -379,6 +379,13 @@ class TestCargaDistribuida(unittest.TestCase):
         self.assertEqual(carga.fator_previsao(15, 30), 0.5)
         self.assertEqual(carga.fator_previsao(None, 30), 1.0)
         self.assertEqual(carga.fator_previsao(100, 30), 1.5)
+        # previsão em escala maior que a medição: 48 kWh previstos ~ 32 reais
+        self.assertAlmostEqual(carga.fator_previsao(48, 32, 32 / 48), 1.0)
+
+    def test_calibracao_previsao(self):
+        self.assertIsNone(carga.calibracao_previsao([(30, 45), (31, 46)]))
+        self.assertAlmostEqual(carga.calibracao_previsao([(30, 45), (32, 48), (10, 15), (5, 0.5)]), 0.667, places=3)
+        self.assertEqual(carga.calibracao_previsao([(1, 10)] * 3), 0.3)
 
 
 if __name__ == "__main__":

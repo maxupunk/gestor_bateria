@@ -33,6 +33,7 @@ ENTIDADES_PADRAO: dict[str, str] = {
     "excedente": "sensor.solar_excedente_disponivel_carga",  # W DC disponíveis para a bateria
     "producao_solar": "sensor.solar_producao_total",
     "previsao_hoje": "sensor.energy_production_today_2",  # Forecast.Solar, kWh
+    "previsao_potencia": "sensor.power_production_now_2",  # Forecast.Solar, W (histórico calibra a previsão)
     "temperatura_inversor": "sensor.anenji_6200w_inverter_inv_temperature",
     "corrente_min_cfg": "input_number.inversor_corrente_minima_carga",
     "corrente_max_cfg": "input_number.inversor_corrente_maxima_carga",

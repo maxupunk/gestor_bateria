@@ -55,11 +55,24 @@ def perfil_mediano(amostras: list[tuple[int, float]]) -> dict[int, float]:
     return {h: median(v) for h, v in por_hora.items() if len(v) >= AMOSTRAS_MINIMAS_HORA}
 
 
-def fator_previsao(previsto_kwh: float | None, tipico_kwh: float | None) -> float:
-    """Quanto o dia de hoje deve render em relação a um dia típico recente."""
+def fator_previsao(previsto_kwh: float | None, tipico_kwh: float | None, calibracao: float | None = None) -> float:
+    """Quanto o dia de hoje deve render em relação a um dia típico recente.
+
+    ``calibracao`` = produção real ÷ previsão nos dias recentes: a previsão
+    costuma ter outra escala que a medição (ex.: 48 kWh previstos em dia limpo
+    para 32 kWh medidos), e sem corrigir o fator satura otimista.
+    """
     if not previsto_kwh or not tipico_kwh or previsto_kwh <= 0 or tipico_kwh <= 0:
         return 1.0
-    return max(0.2, min(1.5, previsto_kwh / tipico_kwh))
+    return max(0.2, min(1.5, previsto_kwh * (calibracao or 1.0) / tipico_kwh))
+
+
+def calibracao_previsao(pares: list[tuple[float, float]]) -> float | None:
+    """Mediana de produção real ÷ previsão, de (real_kwh, previsto_kwh) por dia."""
+    r = [real / prev for real, prev in pares if prev > 1.0 and real > 0.0]
+    if len(r) < 3:
+        return None
+    return round(max(0.3, min(2.0, median(r))), 3)
 
 
 def slots_excedente(

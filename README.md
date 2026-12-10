@@ -75,9 +75,9 @@ A histerese é de 3 pontos na carga e 5 pontos na descarga. As automações cons
 Carregar sempre na corrente máxima enche a bateria no fim da manhã. O inversor esquenta no começo da tarde e corta a corrente sozinho, e à tarde a bateria já está cheia enquanto ainda sobra sol. O gestor controla a corrente de carga AC assim:
 
 1. **Quanto falta:** Ah até o limite de carga do dia, mais a margem (padrão 10%, no mínimo 5% da capacidade).
-2. **Quanto sol ainda vem:** mediana do excedente de cada hora nos últimos 14 dias, escalada pela previsão solar de hoje (Forecast.Solar) e corrigida pela medição atual na primeira hora.
+2. **Quanto sol ainda vem:** mediana do excedente de cada hora nos últimos 14 dias, escalada pela previsão solar de hoje (Forecast.Solar) e corrigida pela medição atual na primeira hora. A previsão é calibrada pela razão produção real ÷ previsão dos últimos 14 dias (`previsao_potencia`), porque ela costuma ter outra escala que a medição.
 3. **Nível de água:** a menor corrente constante *L* tal que a soma de min(*L*, excedente previsto) até a hora meta (padrão 15h30) cubra o que falta. Nas horas de pouco sol o limite é o excedente; nas de muito sol, *L*.
-4. **Corrente aplicada:** min(*L*, excedente medido nos últimos 10 min + 2 A, corrente máxima, teto térmico), em degraus de 5 A. Fora do teste nunca carrega pela rede: sem excedente, a carga AC é pausada.
+4. **Corrente aplicada:** min(*L*, menor média do excedente entre a dos últimos 10 min e a dos últimos 3 min, + 2 A, corrente máxima, teto térmico), em degraus de 5 A. Fora do teste nunca carrega pela rede: sem excedente, a carga AC é pausada.
 5. **Freio térmico suave:** a partir de 50 °C a corrente desce 5 A a cada 10 min e só volta a subir depois de esfriar 3 °C. A proteção térmica dura (automação própria) continua independente.
 6. **EEPROM:** só grava quando o valor muda. Reduções por falta de sol ou por calor são imediatas, para não importar da rede. Reduções só porque sobra tempo esperam 1 h, aumentos esperam 20 min, e há histerese de 1,5 A no ritmo. O sensor `sensor.gestor_bateria_carga_gravacoes` conta as gravações do dia.
 
@@ -88,6 +88,19 @@ Simulação com o excedente medido em dezembro, meta de 80% às 15h30:
 | 60% | 40 A, cheia às 10h47 | 20 A, cheia às 13h05, 43% menos calor (I²·t) |
 | 45% | 40 A, cheia às 12h59 | 35 A, cheia às 13h39, 12% menos calor |
 | 30% | 40 A, não chega (75%) | igual: o sol do dia não basta |
+
+### Custo com a distribuidora
+A carga nunca passa do excedente medido, então distribuir não compra energia da rede. A dúvida é se adiar a carga da manhã faz exportar energia que depois falta à noite (energia injetada e recomprada paga o Fio B). Backtest com o histórico real (344 dias com médias horárias e 9 dias com médias de 5 min, partindo de 30, 45, 60 e 70% para metas de 80 e 100%):
+
+| | Segue o excedente | Distribuída |
+|---|---|---|
+| Energia que faltou na bateria no fim do dia | 2,60 kWh/dia | 2,60 kWh/dia |
+| Exportação | 4,50 kWh/dia | 4,49 kWh/dia |
+| Dias-cenário com perda maior que 0,1 kWh | — | 0 de 72 |
+| Calor total (I²·t) | 100% | 97% (70% partindo de 60% para 80%) |
+| Pico médio | 37 A | 32 A |
+
+O que a distribuição adia de manhã ela absorve à tarde, e o ritmo é recalculado a cada ciclo: se o sol não vier, a corrente sobe sozinha. O que pesou no custo foi a reação às nuvens: com a média de 10 min a carga importava 0,37 kWh/dia da rede; olhando também a média de 3 min para reduzir, 0,11 kWh/dia (a automação antiga, que amostrava a cada 10 min, importava 0,16).
 
 No teste de saúde, a fase de carga usa ritmo uniforme até meia hora antes do horário da descarga, com sol e rede, limitado à corrente do teste.
 
@@ -116,7 +129,7 @@ gestor_bateria:
     prioridade_saida: select.meu_inversor_output_priority
 ```
 
-As chaves de `entidades` são: `tensao`, `corrente_carga`, `corrente_descarga`, `ah_saida`, `ah_entrada`, `soc`, `sync`, `capacidade_vsoc`, `piso_vsoc`, `prioridade_saida`, `fonte_carga`, `corrente_max`, `potencia_rede`, `modo_operacao`, `gestao_automatica`, `bloqueio_termico`, `teto_termico`, `script_notificar`, `excedente` (W DC disponíveis para a bateria), `producao_solar`, `previsao_hoje` (kWh previstos para hoje), `temperatura_inversor`, `corrente_min_cfg` e `corrente_max_cfg`. Os valores padrão estão em [`const.py`](custom_components/gestor_bateria/const.py).
+As chaves de `entidades` são: `tensao`, `corrente_carga`, `corrente_descarga`, `ah_saida`, `ah_entrada`, `soc`, `sync`, `capacidade_vsoc`, `piso_vsoc`, `prioridade_saida`, `fonte_carga`, `corrente_max`, `potencia_rede`, `modo_operacao`, `gestao_automatica`, `bloqueio_termico`, `teto_termico`, `script_notificar`, `excedente` (W DC disponíveis para a bateria), `producao_solar`, `previsao_hoje` (kWh previstos para hoje), `previsao_potencia` (W previstos agora, usado só pelo histórico), `temperatura_inversor`, `corrente_min_cfg` e `corrente_max_cfg`. Os valores padrão estão em [`const.py`](custom_components/gestor_bateria/const.py).
 
 Os ajustes (alvo do teste, horários, intervalos, limites manuais, modo da janela) ficam como entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria** e são restaurados ao reiniciar.
 
