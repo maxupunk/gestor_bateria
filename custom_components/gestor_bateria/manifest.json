@@ -1,0 +1,22 @@
+{
+  "domain": "gestor_bateria",
+  "name": "Gestor de Bateria",
+  "version": "1.1.0",
+  "documentation": "https://github.com/maxupunk/gestor_bateria",
+  "codeowners": [
+    "@maxupunk"
+  ],
+  "dependencies": [
+    "recorder"
+  ],
+  "after_dependencies": [
+    "dess_monitor_local",
+    "input_select",
+    "input_boolean",
+    "input_number",
+    "script"
+  ],
+  "iot_class": "calculated",
+  "requirements": [],
+  "issue_tracker": "https://github.com/maxupunk/gestor_bateria/issues"
+}
