@@ -115,6 +115,7 @@ class GestorBateria:
         self.janela = limites.Janela(80.0, 20.0, "inicializando")
         self.carga_permitida = True
         self.descarga_permitida = True
+        self.carregando_reserva = False
         self.leitura: dict[str, Any] = {}
         self.soc_contado_teste: float | None = None
         self.carga_est = carga.EstadoCarga()
@@ -985,7 +986,8 @@ class GestorBateria:
         )
 
     def _planejar(self, agora: datetime, L: dict, alvo: float, usar_rede: bool = False,
-                  hora_meta: float | None = None, maximo: int | None = None) -> carga.DecisaoCarga | None:
+                  hora_meta: float | None = None, maximo: int | None = None,
+                  corrente_reserva: int = 0) -> carga.DecisaoCarga | None:
         if L["soc"] is None or L["tensao"] is None:
             return None
         cfg_max = _f(self._estado("corrente_max_cfg"))
@@ -1013,6 +1015,7 @@ class GestorBateria:
             distribuir=bool(self.a("carga_distribuida")),
             permitida=self.carga_permitida or usar_rede,
             usar_rede=usar_rede,
+            corrente_reserva=corrente_reserva,
         )
         d = carga.decidir(self.carga_est, entrada)
         self.decisao_carga = d
@@ -1039,7 +1042,8 @@ class GestorBateria:
         if motivo:
             self.decisao_carga = carga.DecisaoCarga(motivo=motivo)
             return
-        d = self._planejar(agora, L, alvo=self.janela.carga_max)
+        reserva_a = int(self.a("reserva_corrente")) if self.carregando_reserva else 0
+        d = self._planejar(agora, L, alvo=self.janela.carga_max, corrente_reserva=reserva_a)
         if d is None:
             return
         if d.corrente is not None:
@@ -1055,6 +1059,23 @@ class GestorBateria:
                     f"{self.janela.motivo}). Carga AC pausada (Only PV).",
                 )
 
+    def reserva_ativa(self) -> float | None:
+        """SoC da reserva para falta de energia, se ligada (o teste de saúde a suspende)."""
+        if not self.a("reserva_rede") or self.teste.ativo:
+            return None
+        return float(self.a("reserva_soc"))
+
+    async def _processar_reserva(self, soc: float, reserva: float | None) -> None:
+        antes = self.carregando_reserva
+        self.carregando_reserva = reserva is not None and limites.histerese_reserva(soc, reserva, antes)
+        if antes and not self.carregando_reserva and reserva is not None:
+            self._evento("reserva", f"reserva de {reserva:.0f}% atingida (SoC {soc:.0f}%)")
+            await self._notificar(
+                "Bateria - Reserva atingida",
+                f"🔋 Bateria em {soc:.0f}%: reserva de {reserva:.0f}% para falta de energia garantida. "
+                "A carga pela rede parou; o resto vem do sol.",
+            )
+
     async def _processar_limites(self, L: dict) -> None:
         nec = (self.dados.get("necessidade") or {}).get("pct")
         modo = self.a("modo_limites") if self.a("gestao_limites") else limites.MODO_CAPACIDADE_MAXIMA
@@ -1069,12 +1090,15 @@ class GestorBateria:
             margem_pct=float(self.a("margem_noite")),
             sincronizacao_pendente=self.sync_pendente() and not self.teste.ativo,
         )
+        reserva = self.reserva_ativa()
+        self.janela = limites.aplicar_reserva(self.janela, reserva)
         soc = L["soc"]
         if soc is not None:
             self.carga_permitida = limites.histerese_carga(soc, self.janela.carga_max, self.carga_permitida)
             self.descarga_permitida = limites.histerese_descarga(
                 soc, self.janela.descarga_min, self.descarga_permitida
             )
+            await self._processar_reserva(soc, reserva)
         piso_atual = self._num("piso_vsoc")
         if piso_atual is not None and abs(piso_atual - self.janela.descarga_min) >= 1:
             await self._definir_numero(self.ent["piso_vsoc"], self.janela.descarga_min)

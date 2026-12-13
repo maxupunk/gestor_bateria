@@ -220,6 +220,9 @@ class GestorBateriaOptionsFlow(OptionsFlow):
     async def async_step_carga(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return await self._passo_ajustes("carga", user_input)
 
+    async def async_step_reserva(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return await self._passo_ajustes("reserva", user_input)
+
     # --- estrutura (recarrega a integração) ------------------------------
     def _atual(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}

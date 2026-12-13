@@ -388,5 +388,82 @@ class TestCargaDistribuida(unittest.TestCase):
         self.assertEqual(carga.calibracao_previsao([(1, 10)] * 3), 0.3)
 
 
+
+class TestReserva(unittest.TestCase):
+    """Reserva para falta de energia: piso sobe e, abaixo dela, carga lenta pela rede."""
+
+    def entrada(self, hora, soc, **kw):
+        base = dict(
+            agora=T0.replace(hour=int(hora), minute=int(60 * (hora % 1))), soc=soc, alvo_soc=80.0,
+            capacidade_ah=585.0, tensao=48.4, excedente_w=0.0, perfil=PERFIL, fator=1.0, hora_meta=15.5,
+            corrente_min=5, corrente_max=40, teto_termico=40, temperatura=35.0, temp_suave=50.0,
+            corrente_atual=5, fonte_atual=carga.FONTE_SO_SOL, margem=0.10,
+        )
+        base.update(kw)
+        return carga.EntradaCarga(**base)
+
+    def test_janela_sobe_o_piso(self):
+        j = limites.aplicar_reserva(limites.Janela(80.0, 20.0, "longevidade"), 35.0)
+        self.assertEqual((j.carga_max, j.descarga_min), (80.0, 35.0))
+        self.assertIn("reserva de 35%", j.motivo)
+
+    def test_janela_mantem_folga_minima(self):
+        j = limites.aplicar_reserva(limites.Janela(80.0, 20.0, "manual"), 75.0)
+        self.assertEqual(j.descarga_min, 75.0)
+        self.assertEqual(j.carga_max, 90.0)
+
+    def test_janela_sem_reserva_ou_abaixo_do_piso_nao_muda(self):
+        base = limites.Janela(80.0, 20.0, "x")
+        self.assertIs(limites.aplicar_reserva(base, None), base)
+        self.assertIs(limites.aplicar_reserva(base, 15.0), base)
+
+    def test_histerese(self):
+        self.assertTrue(limites.histerese_reserva(20.0, 35.0, False))
+        self.assertTrue(limites.histerese_reserva(34.9, 35.0, True))
+        self.assertFalse(limites.histerese_reserva(35.0, 35.0, True))
+        self.assertFalse(limites.histerese_reserva(34.0, 35.0, False))  # dentro da banda: não religa
+        self.assertTrue(limites.histerese_reserva(33.0, 35.0, False))
+
+    def test_noite_sem_sol_carrega_pela_rede_na_corrente_lenta(self):
+        est = carga.EstadoCarga()
+        d = carga.decidir(est, self.entrada(21, 20.0, corrente_reserva=5))
+        self.assertEqual(d.alvo_a, 5)
+        self.assertEqual(d.fonte, carga.FONTE_SOL_E_REDE)
+        self.assertIsNone(d.corrente)  # já estava em 5 A: só uma gravação (a fonte)
+        self.assertEqual(est.gravacoes, 1)
+        self.assertIn("reserva", d.motivo)
+        self.assertTrue(d.pela_reserva)
+
+    def test_sem_reserva_a_noite_nao_puxa_da_rede(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(21, 20.0))
+        self.assertEqual(d.alvo_a, 0)
+        self.assertIsNone(d.fonte)  # já está em só solar
+
+    def test_corrente_abaixo_do_minimo_do_sol_e_respeitada(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(21, 20.0, corrente_reserva=3, corrente_atual=10))
+        self.assertEqual((d.alvo_a, d.corrente), (3, 3))
+
+    def test_sol_maior_que_a_reserva_prevalece(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(
+            10, 20.0, corrente_reserva=5, excedente_w=PERFIL[10], corrente_atual=40,
+            fonte_atual=carga.FONTE_SOL_E_REDE))
+        self.assertGreater(d.alvo_a, 5)
+        self.assertFalse(d.pela_reserva)
+
+    def test_teto_termico_limita_a_reserva(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(21, 20.0, corrente_reserva=10, teto_termico=5))
+        self.assertEqual(d.alvo_a, 5)
+
+    def test_nao_espera_freio_de_nuvem_para_retomar(self):
+        est = carga.EstadoCarga(ultima_mudanca=T0.replace(hour=20, minute=58).isoformat())
+        d = carga.decidir(est, self.entrada(21, 20.0, corrente_reserva=5))
+        self.assertEqual(d.fonte, carga.FONTE_SOL_E_REDE)
+
+    def test_ao_atingir_a_reserva_volta_a_so_solar(self):
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(21, 35.0, fonte_atual=carga.FONTE_SOL_E_REDE))
+        self.assertEqual(d.alvo_a, 0)
+        self.assertEqual(d.fonte, carga.FONTE_SO_SOL)
+
+
 if __name__ == "__main__":
     unittest.main()

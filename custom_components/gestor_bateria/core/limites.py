@@ -11,6 +11,10 @@ Modos
 
 Por cima de qualquer modo, a cada N dias o teto sobe para 100 % até a
 sincronização acontecer (recalibra o vSoC e equaliza as células pelo BMS).
+
+Reserva para falta de energia (opcional): o piso sobe até a reserva, para a
+casa não gastar essa energia à noite, e abaixo dela a carga pode vir da rede,
+devagar (ver ``core.carga``).
 """
 from __future__ import annotations
 
@@ -118,3 +122,20 @@ def histerese_descarga(soc: float, descarga_min: float, anterior: bool, banda: f
     if anterior:
         return soc > descarga_min
     return soc >= descarga_min + banda
+
+
+def aplicar_reserva(janela: Janela, reserva_pct: float | None) -> Janela:
+    """Sobe o piso até a reserva (e o teto, se preciso, para manter a folga mínima)."""
+    if reserva_pct is None or reserva_pct <= janela.descarga_min:
+        return janela
+    reserva = min(max(reserva_pct, 0.0), 100.0 - FOLGA_MINIMA_JANELA)
+    carga = max(janela.carga_max, min(100.0, reserva + FOLGA_MINIMA_JANELA))
+    motivo = f"{janela.motivo} · reserva de {reserva:.0f}% para falta de energia"
+    return Janela(round(carga, 1), round(reserva, 1), motivo)
+
+
+def histerese_reserva(soc: float, reserva_pct: float, anterior: bool, banda: float = 2.0) -> bool:
+    """True = abaixo da reserva, carregar pela rede. Para na reserva; volta só abaixo de reserva − banda."""
+    if anterior:
+        return soc < reserva_pct
+    return soc <= reserva_pct - banda

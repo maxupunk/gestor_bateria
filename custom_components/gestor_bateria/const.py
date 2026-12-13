@@ -65,6 +65,8 @@ AJUSTES_NUMERO: dict[str, tuple] = {
     "carga_hora_meta": (15.5, 10, 18, 0.5, "h", "Carga: terminar até", "mdi:clock-end"),
     "carga_margem": (10, 0, 50, 5, "%", "Carga: margem sobre o que falta", "mdi:shield-plus-outline"),
     "carga_temp_suave": (50, 40, 58, 1, "°C", "Carga: temperatura do freio suave", "mdi:thermometer-chevron-down"),
+    "reserva_soc": (35, 10, 80, 5, "%", "Reserva: manter pelo menos", "mdi:battery-lock"),
+    "reserva_corrente": (5, 1, 30, 1, "A", "Reserva: corrente de carga pela rede", "mdi:current-ac"),
 }
 AJUSTES_CHAVE: dict[str, tuple] = {
     "gestao_limites": (True, "Aplicar limites de carga/descarga", "mdi:battery-sync"),
@@ -73,6 +75,7 @@ AJUSTES_CHAVE: dict[str, tuple] = {
     "corrigir_soc_ocv": (True, "Corrigir o SoC pela OCV em repouso", "mdi:crosshairs-gps"),
     "controlar_carga": (True, "Controlar a corrente de carga AC", "mdi:battery-charging-wireless"),
     "carga_distribuida": (True, "Distribuir a carga ao longo do dia", "mdi:chart-bell-curve"),
+    "reserva_rede": (False, "Carga de reserva pela rede", "mdi:battery-heart-variant"),
 }
 AJUSTE_MODO_PADRAO = MODO_LONGEVIDADE
 
@@ -90,6 +93,7 @@ GRUPOS_AJUSTES: dict[str, tuple[str, ...]] = {
         "piso_longevidade", "teto_longevidade", "margem_noite",
     ),
     "carga": ("controlar_carga", "carga_distribuida", "carga_hora_meta", "carga_margem", "carga_temp_suave"),
+    "reserva": ("reserva_rede", "reserva_soc", "reserva_corrente"),
 }
 
 # Tela de entidades: seções

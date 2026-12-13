@@ -18,7 +18,8 @@ Solução
    mais baixa e uniforme possível e ainda termina até a hora meta. Nas horas de
    pouco sol o excedente é o limite; nas de muito sol, L.
 4. **Corrente aplicada** = min(L, excedente medido, máximo, teto térmico), em
-   degraus. Nunca puxa da rede fora do teste.
+   degraus. Só puxa da rede no teste de saúde ou abaixo da reserva para falta de
+   energia; na reserva, na corrente lenta configurada (ou mais, se o sol der).
 5. **Freio térmico suave:** a partir da temperatura suave a corrente desce um
    degrau a cada 10 min e não sobe até esfriar 3 °C, antes de a proteção
    térmica dura cortar a carga.
@@ -158,6 +159,7 @@ class EntradaCarga:
     distribuir: bool = True
     permitida: bool = True
     usar_rede: bool = False  # só no teste de saúde: carga garantida mesmo sem sol
+    corrente_reserva: int = 0  # > 0: abaixo da reserva, carrega pela rede ao menos nesta corrente
     passo: int = 5
 
 
@@ -189,6 +191,7 @@ class DecisaoCarga:
     horas: float = 0.0
     excedente_a: float | None = None
     viavel: bool = True
+    pela_reserva: bool = False  # a corrente vem da reserva (pode puxar da rede)
     motivo: str = ""
     gravacoes: list[str] = field(default_factory=list)
 
@@ -271,6 +274,13 @@ def decidir(est: EstadoCarga, e: EntradaCarga) -> DecisaoCarga:
             else:
                 d.motivo = "excedente insuficiente" if d.falta_ah > 0 else d.motivo
                 alvo = 0
+        reserva = min(e.corrente_reserva, int(teto)) if e.corrente_reserva > 0 else 0
+        if reserva > alvo:
+            alvo = reserva
+            d.pela_reserva = True
+            d.motivo = f"abaixo da reserva: carga lenta pela rede ({reserva} A)"
+            if est.freio_termico:
+                d.motivo += f"; freio térmico ({e.temperatura:.0f} °C)"
     d.plano_a = round(d.plano_a, 1)
     d.alvo_a = alvo
 
@@ -278,7 +288,8 @@ def decidir(est: EstadoCarga, e: EntradaCarga) -> DecisaoCarga:
     if alvo == 0:
         if e.fonte_atual != FONTE_SO_SOL:
             d.fonte = FONTE_SO_SOL
-    elif e.fonte_atual == FONTE_SO_SOL and minutos < MINUTOS_ENTRE_FREIOS and not e.usar_rede:
+    elif (e.fonte_atual == FONTE_SO_SOL and minutos < MINUTOS_ENTRE_FREIOS
+          and not e.usar_rede and e.corrente_reserva <= 0):
         d.motivo += "; aguardando para retomar (evita liga/desliga com nuvens)"
     else:
         atual = e.corrente_atual

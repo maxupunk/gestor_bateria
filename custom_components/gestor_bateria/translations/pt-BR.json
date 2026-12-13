@@ -86,6 +86,7 @@
           "teste": "Teste de saúde e agenda",
           "limites": "Janela de carga e descarga",
           "carga": "Carga distribuída",
+          "reserva": "Reserva pela rede (falta de energia)",
           "banco": "Banco de baterias",
           "entidades": "Entidades de origem"
         }
@@ -200,6 +201,15 @@
               "previsao_potencia": "Previsão solar agora (W)"
             }
           }
+        }
+      },
+      "reserva": {
+        "title": "Reserva pela rede para falta de energia",
+        "description": "Mantém uma carga mínima na bateria para quando faltar energia. A casa não gasta essa energia à noite e, abaixo dela, a bateria carrega devagar pela rede (mais, se o sol permitir) até chegar à reserva. Exige 'Controlar a corrente de carga AC' ligado.",
+        "data": {
+          "reserva_rede": "Carga de reserva pela rede",
+          "reserva_soc": "Reserva: manter pelo menos",
+          "reserva_corrente": "Reserva: corrente de carga pela rede"
         }
       }
     }

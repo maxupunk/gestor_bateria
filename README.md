@@ -6,6 +6,7 @@ Integração local, configurada pela interface do Home Assistant, que:
 2. **Roda o teste de saúde** periódico com as outras regras suspensas.
 3. **Define a janela de operação**, até onde carregar e até onde descarregar, em três modos: Manual, Longevidade e Capacidade máxima.
 4. **Distribui a carga ao longo do dia**, com a menor corrente que ainda enche a bateria até a hora meta, e freia antes de o inversor esquentar.
+5. **Guarda uma reserva para falta de energia** (opcional): abaixo dela, carrega devagar pela rede.
 
 ## Método de medição
 O cálculo é: capacidade = Ah líquidos entre as âncoras ÷ diferença de SoC entre elas.
@@ -106,6 +107,19 @@ No teste de saúde, a fase de carga usa ritmo uniforme até meia hora antes do h
 
 O controle de carga só atua com a saída em Utility, com o modo do inversor em Automático, a gestão automática ligada e sem bloqueio térmico. A chave "Controlar a corrente de carga AC" desliga tudo isso; "Distribuir a carga ao longo do dia" desligada faz o gestor apenas seguir o excedente.
 
+## Reserva para falta de energia
+Opcional, desligada por padrão. Com a chave **Carga de reserva pela rede** ligada:
+
+- **O piso da janela sobe até a reserva** (padrão 35%). A casa não gasta essa energia à noite, e a permissão de descarga só volta 5% acima dela.
+- **Abaixo da reserva, a carga pode vir da rede**, na corrente configurada (padrão 5 A, cerca de 250 W). Se o sol der mais, vale o sol.
+- **Ao atingir a reserva**, a carga pela rede para, o gestor volta ao plano solar e manda um aviso. Ela só volta a puxar da rede 2% abaixo da reserva, para não ligar e desligar perto do limite.
+- **Gravações no inversor:** só a fonte de carga e, se for diferente, a corrente. Não espera a pausa anti-nuvem para retomar.
+- **No teste de saúde, a reserva é suspensa.**
+
+A chave usa o controle de carga: com "Controlar a corrente de carga AC" desligada, a reserva não atua.
+
+O sensor `binary_sensor.gestor_bateria_carregando_reserva` fica ligado enquanto a reserva está puxando da rede. Exponha `switch.gestor_bateria_reserva_rede` ao Assist para pedir por voz ("liga a carga de reserva").
+
 ## Requisitos
 - Inversor integrado ao Home Assistant com selects de prioridade de saída (`Utility`/`SBU`), fonte de carga e corrente máxima de carga AC. O desenvolvimento foi feito com um Anenji 6200 W pela integração [dess_monitor_local](https://github.com/maxupunk/home-assistant-dess-monitor).
 - Sensores de tensão e corrente da bateria e contadores acumulados de Ah carregados e descarregados.
@@ -131,10 +145,11 @@ Em **Configurações → Dispositivos e serviços → Gestor de Bateria → Conf
 | Teste de saúde e agenda | teste periódico, intervalo, hora de início da carga, janela da descarga, alvo, corrente, repouso da OCV, intervalo da sincronização, ajuste automático da capacidade e correção do SoC pela OCV |
 | Janela de carga e descarga | modo (Longevidade, Capacidade máxima, Manual), limites manuais, mínimo seguro, piso e teto da longevidade, margem da noite |
 | Carga distribuída | controle da corrente AC, distribuição, hora meta, margem, temperatura do freio suave |
+| Reserva pela rede | chave da reserva, SoC a manter, corrente de carga pela rede |
 | Banco de baterias | dados do banco (recarrega a integração) |
 | Entidades de origem | mapeamento das entidades (recarrega a integração) |
 
-Os ajustes das três primeiras telas são as mesmas entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria**: mudar numa tela ou no painel dá no mesmo, e os valores são restaurados ao reiniciar.
+Os ajustes das quatro primeiras telas são as mesmas entidades `number`, `select` e `switch` do dispositivo **Gestor de Bateria**: mudar numa tela ou no painel dá no mesmo, e os valores são restaurados ao reiniciar.
 
 ## Desenvolvimento
 A lógica fica em `core/`, sem dependência do Home Assistant, e é testada isoladamente:

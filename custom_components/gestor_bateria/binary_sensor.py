@@ -13,6 +13,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         TesteEmAndamento(g),
         Permissao(g, "carga_permitida", "Carga permitida", "mdi:battery-charging", "carga"),
         Permissao(g, "descarga_permitida", "Descarga permitida", "mdi:battery-minus", "descarga"),
+        CarregandoReserva(g),
     ])
 
 
@@ -53,4 +54,28 @@ class Permissao(EntidadeGestor, BinarySensorEntity):
             "limite": j.carga_max if self._tipo == "carga" else j.descarga_min,
             "soc": self.gestor.leitura.get("soc"),
             "motivo": j.motivo,
+        }
+
+
+class CarregandoReserva(EntidadeGestor, BinarySensorEntity):
+    """Abaixo da reserva para falta de energia: carga lenta pela rede."""
+
+    def __init__(self, g) -> None:
+        super().__init__(g, "binary_sensor", "carregando_reserva", "Reserva: carregando pela rede",
+                         "mdi:battery-charging-high")
+
+    @property
+    def is_on(self) -> bool:
+        d = self.gestor.decisao_carga
+        return bool(self.gestor.carregando_reserva and d and d.pela_reserva)
+
+    @property
+    def extra_state_attributes(self):
+        g = self.gestor
+        return {
+            "reserva": g.reserva_ativa(),
+            "abaixo_da_reserva": g.carregando_reserva,
+            "corrente": g.a("reserva_corrente"),
+            "soc": g.leitura.get("soc"),
+            "motivo": g.decisao_carga.motivo if g.decisao_carga else None,
         }

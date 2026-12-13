@@ -86,6 +86,7 @@
           "teste": "Health test and schedule",
           "limites": "Charge/discharge window",
           "carga": "Distributed charging",
+          "reserva": "Grid reserve for power outages",
           "banco": "Battery bank",
           "entidades": "Source entities"
         }
@@ -200,6 +201,15 @@
               "previsao_potencia": "Solar forecast now (W)"
             }
           }
+        }
+      },
+      "reserva": {
+        "title": "Grid reserve for power outages",
+        "description": "Keeps a minimum battery charge for power outages. The house does not use this energy at night, and below it the battery charges slowly from the grid (more if the sun allows) until it reaches the reserve. Requires 'Control AC charge current'.",
+        "data": {
+          "reserva_rede": "Grid reserve charging",
+          "reserva_soc": "Reserve: keep at least",
+          "reserva_corrente": "Reserve: grid charge current"
         }
       }
     }
