@@ -150,6 +150,7 @@ class GestorBateria:
         self.dados.setdefault("instalado", _iso(dt_util.now()))
         self.teste = teste.EstadoTeste.from_dict(self.dados.get("teste"))
         self.carga_est = carga.EstadoCarga.from_dict(self.dados.get("carga"))
+        self._restaurar_decisoes(self.dados.get("decisoes"))
 
         self._unsubs.append(
             async_track_time_interval(
@@ -211,7 +212,32 @@ class GestorBateria:
     def _snapshot(self) -> dict:
         self.dados["teste"] = self.teste.as_dict()
         self.dados["carga"] = self.carga_est.as_dict()
+        self.dados["decisoes"] = {
+            "janela": [self.janela.carga_max, self.janela.descarga_min, self.janela.motivo],
+            "carga_permitida": self.carga_permitida,
+            "descarga_permitida": self.descarga_permitida,
+            "carregando_reserva": self.carregando_reserva,
+        }
         return self.dados
+
+    def _restaurar_decisoes(self, d: dict | None) -> None:
+        """Retoma janela e permissões do último ciclo.
+
+        Até o primeiro ciclo depois do reinício (que espera o HA terminar de
+        iniciar e calcular os perfis), as automações do inversor leem estas
+        decisões. Sem restaurar, valeriam os padrões (descarga permitida) e a
+        casa podia ir para a bateria abaixo do piso logo no início.
+        """
+        if not d:
+            return
+        try:
+            carga_max, descarga_min, motivo = d["janela"]
+            self.janela = limites.Janela(float(carga_max), float(descarga_min), str(motivo))
+        except (KeyError, TypeError, ValueError):
+            pass
+        self.carga_permitida = bool(d.get("carga_permitida", self.carga_permitida))
+        self.descarga_permitida = bool(d.get("descarga_permitida", self.descarga_permitida))
+        self.carregando_reserva = bool(d.get("carregando_reserva", self.carregando_reserva))
 
     def _salvar(self) -> None:
         self._store.async_delay_save(self._snapshot, 5)
