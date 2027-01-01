@@ -29,6 +29,53 @@ SIGMA_MEDICAO_REL = 0.02  # erro do sensor de corrente do inversor + η (1σ rel
 SIGMA_TOPO = 2.0  # incerteza (pontos de %) da sincronização em 100 %
 DELTA_SOC_MINIMO = 40.0  # abaixo disso a estimativa é fraca demais
 REFLUXO_MAXIMO = 0.15  # fluxo contrário tolerado (fração do fluxo principal)
+FATOR_MIN_NOMINAL = 0.35  # abaixo disso (ex.: 81 Ah num banco de 600 Ah) é medição corrompida
+FATOR_MAX_NOMINAL = 1.50
+VARIACAO_BANCO_ARQUIVAR = 0.05  # mudança > 5% na capacidade nominal arquiva medições do banco antigo
+
+
+def capacidade_plausivel(capacidade_ah: float, nominal_ah: float | None) -> bool:
+    """True se ``capacidade_ah`` está dentro da faixa plausível em relação à nominal."""
+    if not math.isfinite(capacidade_ah) or capacidade_ah <= 0:
+        return False
+    if nominal_ah is None or not math.isfinite(nominal_ah) or nominal_ah <= 0:
+        return True
+    return FATOR_MIN_NOMINAL * nominal_ah <= capacidade_ah <= FATOR_MAX_NOMINAL * nominal_ah
+
+
+def arquivar_se_banco_mudou(dados: dict, nominal_ah: float, quando: str) -> tuple[bool, float | None, int]:
+    """Arquiva estimativas/âncoras se a capacidade nominal do banco mudou > 5%.
+
+    Retorna ``(arquivou, nominal_anterior, qtd_arquivadas)``.
+    """
+    ref = dados.get("nominal_ah_referencia")
+    try:
+        ref_f = float(ref) if ref is not None else None
+    except (TypeError, ValueError):
+        ref_f = None
+    if ref_f is None or ref_f <= 0:
+        dados["nominal_ah_referencia"] = nominal_ah
+        return False, None, 0
+    if abs(nominal_ah - ref_f) / ref_f <= VARIACAO_BANCO_ARQUIVAR:
+        return False, ref_f, 0
+    antigas = list(dados.get("estimativas") or [])
+    if antigas:
+        arq = dados.setdefault("estimativas_arquivadas", [])
+        arq.append(
+            {
+                "arquivado_em": quando,
+                "nominal_ah_anterior": ref_f,
+                "nominal_ah_novo": nominal_ah,
+                "estimativas": antigas,
+            }
+        )
+        del arq[:-10]
+    dados["estimativas"] = []
+    dados.pop("ancora_topo", None)
+    dados.pop("ancora_fundo", None)
+    dados.pop("ultimo_resultado", None)
+    dados["nominal_ah_referencia"] = nominal_ah
+    return True, ref_f, len(antigas)
 
 
 @dataclass
@@ -79,6 +126,7 @@ def estimar(
     fim: Ancora,
     eta_carga: float = ETA_COULOMB_CARGA,
     delta_soc_minimo: float = DELTA_SOC_MINIMO,
+    nominal_ah: float | None = None,
 ) -> tuple[Estimativa | None, str]:
     """Estimativa de capacidade entre duas âncoras, ou (None, motivo)."""
     d_saida = fim.ah_saida - inicio.ah_saida
@@ -102,6 +150,11 @@ def estimar(
 
     liquido = principal - contrario
     capacidade = liquido / (abs(delta_soc) / 100.0)
+    if not capacidade_plausivel(capacidade, nominal_ah):
+        return None, (
+            f"capacidade fora da faixa plausível ({capacidade:.0f} Ah para banco "
+            f"nominal de {nominal_ah:.0f} Ah)"
+        )
     sigma_rel = math.hypot(
         math.hypot(inicio.sigma, fim.sigma) / abs(delta_soc), SIGMA_MEDICAO_REL
     )
@@ -145,7 +198,8 @@ def combinar(estimativas: list[Estimativa]) -> tuple[float, float] | None:
         caps[len(caps) // 2 - 1] + caps[len(caps) // 2]
     ) / 2.0
     filtradas = [
-        e for e in validas if abs(e.capacidade_ah - mediana) <= 3 * e.sigma_ah
+        e for e in validas
+        if abs(e.capacidade_ah - mediana) <= max(3.0 * e.sigma_ah, 0.15 * mediana)
     ] or validas
     pesos = [1.0 / (e.sigma_ah ** 2) for e in filtradas]
     soma = sum(pesos)

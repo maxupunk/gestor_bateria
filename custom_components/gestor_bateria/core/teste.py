@@ -29,6 +29,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+import math
 from statistics import median
 
 INATIVO = "Inativo"
@@ -249,14 +250,28 @@ def passo(estado: EstadoTeste, e: Entrada) -> Saida:
 class DetectorRepouso:
     """Detecta bateria parada (|I| <= limite) e mede a OCV ao fim do repouso."""
 
-    def __init__(self, limite_a: float = 1.0, janela_ocv_min: float = 10.0) -> None:
+    def __init__(
+        self,
+        limite_a: float = 1.0,
+        janela_ocv_min: float = 10.0,
+        v_min: float | None = None,
+        v_max: float | None = None,
+    ) -> None:
         self.limite_a = limite_a
         self.janela_ocv = timedelta(minutes=janela_ocv_min)
+        self.v_min = v_min
+        self.v_max = v_max
         self.desde: datetime | None = None
         self._amostras: deque[tuple[datetime, float]] = deque(maxlen=2000)
 
     def atualizar(self, agora: datetime, corrente: float | None, tensao: float | None) -> None:
         if corrente is None or tensao is None:
+            return
+        if not math.isfinite(corrente) or not math.isfinite(tensao):
+            return
+        if (self.v_min is not None and tensao < self.v_min) or (
+            self.v_max is not None and tensao > self.v_max
+        ):
             return
         if abs(corrente) <= self.limite_a:
             if self.desde is None:

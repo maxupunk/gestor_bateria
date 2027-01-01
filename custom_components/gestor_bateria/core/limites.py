@@ -66,6 +66,7 @@ def calcular_janela(
     necessidade_pct: float | None = None,
     margem_pct: float = 10.0,
     sincronizacao_pendente: bool = False,
+    reserva_pct: float | None = None,
 ) -> Janela:
     soc_min_seguro = min(max(soc_min_seguro, 5.0), 40.0)
 
@@ -79,20 +80,27 @@ def calcular_janela(
         carga, desc = 100.0, soc_min_seguro
         motivo = f"capacidade máxima: {desc:.0f}–100%"
     else:
-        piso = max(piso_longevidade, soc_min_seguro)
+        piso_base = max(piso_longevidade, soc_min_seguro)
+        reserva_ativa = (
+            min(max(reserva_pct, 0.0), 100.0 - FOLGA_MINIMA_JANELA)
+            if reserva_pct is not None and reserva_pct > piso_base
+            else None
+        )
+        piso = reserva_ativa if reserva_ativa is not None else piso_base
         teto_max = min(max(teto_longevidade, TETO_LONGEVIDADE_MINIMO), 100.0)
         if necessidade_pct is None:
-            carga, desc = teto_max, piso
+            carga = max(teto_max, min(100.0, piso + FOLGA_MINIMA_JANELA))
+            desc = piso
             motivo = (
-                f"longevidade: histórico insuficiente, janela padrão {piso:.0f}–{carga:.0f}%"
+                f"longevidade: histórico insuficiente, janela padrão {desc:.0f}–{carga:.0f}%"
             )
         else:
             alvo = _arred5_cima(piso + necessidade_pct + margem_pct)
             carga = min(max(alvo, TETO_LONGEVIDADE_MINIMO), teto_max)
             desc = piso
-            if piso + necessidade_pct + margem_pct > teto_max:
-                # Demanda maior que a janela confortável: desce o piso até o
-                # mínimo seguro + 5 antes de abrir mão da noite na bateria.
+            if piso + necessidade_pct + margem_pct > teto_max and reserva_ativa is None:
+                # Demanda maior que a janela confortável (sem reserva travando o piso):
+                # desce o piso até o mínimo seguro + 5 antes de abrir mão da noite na bateria.
                 desc = max(soc_min_seguro + 5.0, carga - necessidade_pct - margem_pct)
                 desc = float(math.floor(desc))
             motivo = (
@@ -101,6 +109,8 @@ def calcular_janela(
             )
         if carga - desc < FOLGA_MINIMA_JANELA:
             carga = min(100.0, desc + FOLGA_MINIMA_JANELA)
+        if reserva_ativa is not None:
+            motivo += f" · reserva de {reserva_ativa:.0f}% para falta de energia"
 
     if sincronizacao_pendente and carga < 100.0:
         carga = 100.0

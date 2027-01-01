@@ -71,7 +71,10 @@ class Capacidade(_Base):
     @property
     def extra_state_attributes(self):
         comb = self.gestor.capacidade_combinada()
-        ests = self.gestor.dados.get("estimativas", [])
+        ests = [
+            e for e in self.gestor.dados.get("estimativas", [])
+            if capacidade.capacidade_plausivel(float(e.get("capacidade_ah") or 0), self.gestor.nominal_ah)
+        ]
         return {
             "incerteza_ah": comb[1] if comb else None,
             "medicoes": len(ests),
@@ -266,6 +269,8 @@ class CargaPlanejada(_Base):
             "producao_tipica_kwh": perfil.get("producao_tipica_kwh"),
             "calibracao_previsao": perfil.get("calibracao_previsao"),
             "perfil_excedente_w": perfil.get("excedente_w"),
+            "excedente_medidor_w": g.excedente_medidor_w,
+            "fluxo_medidor": g.fluxo_medidor,
             "freio_termico": g.carga_est.freio_termico,
             "ultimas_gravacoes": g.carga_est.historico[-8:],
         }

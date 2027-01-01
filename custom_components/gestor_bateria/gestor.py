@@ -60,6 +60,7 @@ _LOGGER = logging.getLogger(__name__)
 
 SOC_MAXIMO_ANCORA_FUNDO = 35.0  # acima disso a OCV é imprecisa demais
 SIGMA_MAXIMO_CORRECAO_SOC = 3.0
+SALTO_MAXIMO_CORRECAO_SOC = 40.0  # protege contra saltos bruscos de vSoC (ex.: leitura espúria)
 SIGMA_REL_MAXIMO_APLICAR = 0.05
 INTERVALO_MIN_REESCRITA = timedelta(minutes=5)
 NOITES_MINIMAS = 5
@@ -69,6 +70,7 @@ JANELA_EXCEDENTE = timedelta(minutes=10)
 # Reduções olham também a média curta: com nuvem a média de 10 min atrasa e o
 # carregador puxa da rede (backtest: 0,37 → 0,11 kWh/dia importados).
 JANELA_EXCEDENTE_RAPIDA = timedelta(minutes=3)
+JANELA_MEDIDOR_RAPIDA_S = 65.0  # ~2 leituras do medidor real (~27s) para corte rápido anti-importação
 
 
 def _f(valor: Any) -> float | None:
@@ -111,7 +113,8 @@ class GestorBateria:
         self._store: Store = Store(hass, STORE_VERSAO, STORE_CHAVE)
         self.dados: dict[str, Any] = {}
         self.teste = teste.EstadoTeste()
-        self.detector = teste.DetectorRepouso()
+        v_min, v_max = ocv.faixa_tensao_valida(self.celulas)
+        self.detector = teste.DetectorRepouso(v_min=v_min, v_max=v_max)
         self.janela = limites.Janela(80.0, 20.0, "inicializando")
         self.carga_permitida = True
         self.descarga_permitida = True
@@ -125,6 +128,9 @@ class GestorBateria:
         self.calibracao_previsao: float | None = None
         self._aviso_cheia_dia: str | None = None
         self._amostras_excedente: deque[tuple[datetime, float]] = deque(maxlen=60)
+        self._amostras_medidor: deque[tuple[datetime, float, str]] = deque(maxlen=60)
+        self.excedente_medidor_w: float | None = None
+        self.fluxo_medidor: str = "indisponivel"
 
         self._contextos: deque[str] = deque(maxlen=200)
         self._ultima_escrita: dict[str, tuple[str, datetime]] = {}
@@ -148,6 +154,15 @@ class GestorBateria:
         self.dados.setdefault("eventos", [])
         self.dados.setdefault("intervalos_teste", [])
         self.dados.setdefault("instalado", _iso(dt_util.now()))
+        arquivou, ref_ant, qtd = capacidade.arquivar_se_banco_mudou(
+            self.dados, self.nominal_ah, dt_util.now().isoformat()
+        )
+        if arquivou and ref_ant is not None:
+            self._evento(
+                "banco",
+                f"capacidade nominal alterada ({ref_ant:.0f} → {self.nominal_ah:.0f} Ah): "
+                f"{qtd} medições anteriores arquivadas",
+            )
         self.teste = teste.EstadoTeste.from_dict(self.dados.get("teste"))
         self.carga_est = carga.EstadoCarga.from_dict(self.dados.get("carga"))
         self._restaurar_decisoes(self.dados.get("decisoes"))
@@ -295,6 +310,7 @@ class GestorBateria:
         return {
             "tensao": self._num("tensao"),
             "corrente": corrente,
+            "corrente_carga": ic,
             "soc": self._num("soc"),
             "ah_saida": self._num("ah_saida"),
             "ah_entrada": self._num("ah_entrada"),
@@ -305,6 +321,8 @@ class GestorBateria:
             "cap_vsoc": self._num("capacidade_vsoc"),
             "teto_termico": self._num("teto_termico"),
             "excedente": self._num("excedente"),
+            "medidor_rede_potencia": self._num("medidor_rede_potencia"),
+            "medidor_rede_direcao": self._estado("medidor_rede_direcao"),
             "temperatura": self._num("temperatura_inversor"),
             "bloqueio_termico": self._estado("bloqueio_termico") == "on",
         }
@@ -317,6 +335,8 @@ class GestorBateria:
         saida = []
         for d in self.dados.get("estimativas", []):
             e = Estimativa.from_dict(d)
+            if not capacidade.capacidade_plausivel(e.capacidade_ah, self.nominal_ah):
+                continue
             q = _dt(e.quando)
             if q is None or q >= limite:
                 saida.append(e)
@@ -333,6 +353,17 @@ class GestorBateria:
         return cap if cap and cap > 0 else self.nominal_ah
 
     async def _registrar_estimativa(self, est: Estimativa, de_teste: bool) -> None:
+        if not capacidade.capacidade_plausivel(est.capacidade_ah, self.nominal_ah):
+            _LOGGER.warning(
+                "[gestor_bateria] estimativa implausível descartada: %.1f Ah (nominal %.1f Ah)",
+                est.capacidade_ah,
+                self.nominal_ah,
+            )
+            self._evento(
+                "capacidade",
+                f"estimativa descartada (fora da faixa plausível): {est.capacidade_ah:.0f} Ah",
+            )
+            return
         lista = self.dados.setdefault("estimativas", [])
         d = est.as_dict()
         d["teste"] = de_teste
@@ -649,13 +680,15 @@ class GestorBateria:
         return carga.fator_previsao(self._num("previsao_hoje"), self.producao_tipica_kwh, self.calibracao_previsao)
 
     def excedente_medio(self, agora: datetime) -> float | None:
-        """Menor entre as médias de 10 min (estável para subir) e 3 min (rápida para descer)."""
-        medias = []
-        for janela in (JANELA_EXCEDENTE, JANELA_EXCEDENTE_RAPIDA):
-            v = [w for t, w in self._amostras_excedente if agora - t <= janela]
-            if v:
-                medias.append(sum(v) / len(v))
-        return min(medias) if medias else None
+        """Combina o excedente solar com o medidor real da entrada (quando disponível)."""
+        return carga.combinar_excedentes(
+            list(self._amostras_excedente),
+            list(self._amostras_medidor),
+            agora,
+            janela_longa_min=JANELA_EXCEDENTE.total_seconds() / 60.0,
+            janela_curta_min=JANELA_EXCEDENTE_RAPIDA.total_seconds() / 60.0,
+            janela_import_s=JANELA_MEDIDOR_RAPIDA_S,
+        )
 
     # ------------------------------------------------------------------
     # escrita no inversor
@@ -766,6 +799,25 @@ class GestorBateria:
         await self._processar_limites(L)
         if L["excedente"] is not None:
             self._amostras_excedente.append((agora, L["excedente"]))
+        if L["prioridade"] == teste.UTILITY:
+            cfg_min = _f(self._estado("corrente_min_cfg"))
+            exc_med, fluxo_med = carga.excedente_pelo_medidor(
+                L["medidor_rede_potencia"],
+                L["potencia_rede"],
+                L["medidor_rede_direcao"],
+                L["corrente_carga"],
+                L["tensao"] if L["tensao"] is not None else self.v_nominal,
+                corrente_min_a=float(cfg_min or 5.0),
+            )
+            self.excedente_medidor_w = exc_med
+            self.fluxo_medidor = fluxo_med
+            if exc_med is not None:
+                self._amostras_medidor.append((agora, exc_med, fluxo_med))
+        else:
+            # Em SBU o medidor enxerga a produção bruta dos microinversores sem a carga da casa.
+            self._amostras_medidor.clear()
+            self.excedente_medidor_w = None
+            self.fluxo_medidor = "sbu"
         if not self.teste.ativo:
             await self._processar_carga(agora, L)
         self._salvar()
@@ -781,7 +833,7 @@ class GestorBateria:
         fundo = Ancora.from_dict(self.dados.get("ancora_fundo"))
         topo_ant = Ancora.from_dict(self.dados.get("ancora_topo"))
         if fundo and (topo_ant is None or fundo.quando > topo_ant.quando):
-            est, motivo = capacidade.estimar(fundo, topo)
+            est, motivo = capacidade.estimar(fundo, topo, nominal_ah=self.nominal_ah)
             if est:
                 await self._registrar_estimativa(est, de_teste=False)
             else:
@@ -804,6 +856,12 @@ class GestorBateria:
         if v_ocv is None:
             return
         self._repouso_registrado = True
+        if not ocv.tensao_valida(v_ocv, self.celulas):
+            _LOGGER.warning(
+                "[gestor_bateria] OCV em repouso descartada (fora da faixa LFP): %.2f V", v_ocv
+            )
+            self._evento("ocv", f"leitura de OCV descartada (fora da faixa LFP): {v_ocv:.2f} V")
+            return
         soc_o, sig = ocv.soc_por_ocv(v_ocv, self.celulas)
         self.dados["soc_ocv"] = {"soc": soc_o, "sigma": sig, "ocv": v_ocv,
                                  "quando": agora.isoformat(),
@@ -817,7 +875,7 @@ class GestorBateria:
         topo = Ancora.from_dict(self.dados.get("ancora_topo"))
         fundo_ant = Ancora.from_dict(self.dados.get("ancora_fundo"))
         if topo and (fundo_ant is None or topo.quando > fundo_ant.quando):
-            est, motivo = capacidade.estimar(topo, fundo)
+            est, motivo = capacidade.estimar(topo, fundo, nominal_ah=self.nominal_ah)
             if est:
                 await self._registrar_estimativa(est, de_teste=False)
             else:
@@ -826,7 +884,18 @@ class GestorBateria:
         soc_atual = L["soc"]
         if (self.a("corrigir_soc_ocv") and sig <= SIGMA_MAXIMO_CORRECAO_SOC
                 and soc_atual is not None and abs(soc_atual - soc_o) > max(5.0, 2 * sig)):
-            await self._corrigir_soc(soc_o, f"OCV {v_ocv:.1f} V em repouso; vSoC dizia {soc_atual:.1f}%")
+            if abs(soc_atual - soc_o) > SALTO_MAXIMO_CORRECAO_SOC:
+                _LOGGER.warning(
+                    "[gestor_bateria] correção automática de vSoC bloqueada: salto %.1f%% → %.1f%% (OCV %.2f V)",
+                    soc_atual, soc_o, v_ocv,
+                )
+                self._evento(
+                    "vsoc",
+                    f"correção automática bloqueada (salto > {SALTO_MAXIMO_CORRECAO_SOC:.0f}%): "
+                    f"vSoC {soc_atual:.1f}% vs OCV {v_ocv:.1f} V ({soc_o:.1f}%)",
+                )
+            else:
+                await self._corrigir_soc(soc_o, f"OCV {v_ocv:.1f} V em repouso; vSoC dizia {soc_atual:.1f}%")
 
     def _soc_contado(self, L: dict) -> float | None:
         a = Ancora.from_dict(self.teste.ancora_topo)
@@ -945,11 +1014,20 @@ class GestorBateria:
 
     async def _concluir_teste(self, agora: datetime, L: dict) -> None:
         v_ocv = self.teste.ocv
+        if not ocv.tensao_valida(v_ocv, self.celulas):
+            self._fechar_intervalo_teste()
+            self.teste.fase = teste.INATIVO
+            self._evento("teste", f"teste concluído com OCV inválida ({v_ocv} V): resultado descartado")
+            await self._notificar(
+                "Bateria - Teste sem resultado",
+                f"⚠️ Teste de saúde descartado: leitura de OCV fora da faixa física ({v_ocv} V).",
+            )
+            return
         soc_o, sig = ocv.soc_por_ocv(v_ocv, self.celulas)
         topo = Ancora.from_dict(self.teste.ancora_topo)
         fundo = Ancora(FUNDO, soc_o, sig, L["ah_saida"] or 0.0, L["ah_entrada"] or 0.0,
                        agora.isoformat(), f"OCV {v_ocv:.2f} V após repouso (teste)")
-        est, motivo = (capacidade.estimar(topo, fundo, delta_soc_minimo=20.0)
+        est, motivo = (capacidade.estimar(topo, fundo, delta_soc_minimo=20.0, nominal_ah=self.nominal_ah)
                        if topo else (None, "sem âncora de topo"))
         inicio = _dt(self.teste.inicio)
         resultado: dict[str, Any] = {
@@ -1042,6 +1120,9 @@ class GestorBateria:
             permitida=self.carga_permitida or usar_rede,
             usar_rede=usar_rede,
             corrente_reserva=corrente_reserva,
+            importacao_critica=carga.importacao_critica_ativa(
+                list(self._amostras_medidor), agora, JANELA_MEDIDOR_RAPIDA_S
+            ),
         )
         d = carga.decidir(self.carga_est, entrada)
         self.decisao_carga = d
@@ -1059,7 +1140,7 @@ class GestorBateria:
             return "saída na bateria (SBU): sem carga AC"
         if L["bloqueio_termico"]:
             return "bloqueio térmico crítico"
-        if L["excedente"] is None or L["corrente_max"] is None or L["fonte"] is None:
+        if (L["excedente"] is None and self.excedente_medidor_w is None) or L["corrente_max"] is None or L["fonte"] is None:
             return "sensores indisponíveis"
         return None
 
@@ -1105,6 +1186,7 @@ class GestorBateria:
     async def _processar_limites(self, L: dict) -> None:
         nec = (self.dados.get("necessidade") or {}).get("pct")
         modo = self.a("modo_limites") if self.a("gestao_limites") else limites.MODO_CAPACIDADE_MAXIMA
+        reserva = self.reserva_ativa()
         self.janela = limites.calcular_janela(
             modo,
             manual_carga_max=float(self.a("carga_max_manual")),
@@ -1115,8 +1197,8 @@ class GestorBateria:
             necessidade_pct=nec,
             margem_pct=float(self.a("margem_noite")),
             sincronizacao_pendente=self.sync_pendente() and not self.teste.ativo,
+            reserva_pct=reserva,
         )
-        reserva = self.reserva_ativa()
         self.janela = limites.aplicar_reserva(self.janela, reserva)
         soc = L["soc"]
         if soc is not None:

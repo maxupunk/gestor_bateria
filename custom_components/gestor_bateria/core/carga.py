@@ -44,8 +44,159 @@ HISTERESE_PLANO_A = 1.5
 RESERVA_MINIMA = 0.05  # da capacidade: o ritmo recalculado não fica "correndo atrás"
 MINUTOS_ENTRE_FREIOS = 10
 HISTERESE_TERMICA = 3.0
-TOLERANCIA_EXCEDENTE_A = 2.0  # aceita importar ~100 W para não gravar a cada nuvem
+TOLERANCIA_EXCEDENTE_A = 0.0  # acima do piso mínimo, nunca importar propositalmente para carregar
+PISO_FATOR_LIGAR = 0.70  # inicia corrente_min (5 A) com >= 70% em sol (~3,5 A DC ≈ 175 W)
+PISO_FATOR_MANTER = 0.40  # mantém corrente_min (5 A) enquanto >= 40% em sol (~2,0 A DC ≈ 100 W)
 AMOSTRAS_MINIMAS_HORA = 3
+
+# Controle em malha fechada pelo medidor real da entrada (zero-export / anti-importação)
+EFICIENCIA_CARREGADOR_AC = 0.89
+MARGEM_INVARIANTE_EXPORT_W = 100.0  # |P_medidor| > P_anenji_grid_in + 100 W garante exportação física
+MARGEM_ANTI_IMPORT_W = 0.0  # acima do piso, o arredondamento para baixo já zera importação sem cortar 10→5 A à toa
+LIMIAR_IMPORTACAO_CRITICA_W = 150.0  # acima do piso (> corrente_min): desce degrau rápido até 5 A
+IMPORTACAO_CRITICA_PISO_W = 250.0  # já no piso mínimo (5 A): acima disso o sol sumiu e corta para OnlySolar
+
+
+def _normalizar_direcao(direcao: str | None) -> str | None:
+    """Interpreta texto ('exporting'/'importing') ou potência líquida assinada (>0 export, <0 import)."""
+    if direcao is None:
+        return None
+    s = str(direcao).strip().lower()
+    if not s:
+        return None
+    if s in ("exporting", "exportando", "export"):
+        return "exportando"
+    if s in ("importing", "importando", "import"):
+        return "importando"
+    if s in ("balanced", "equilibrado", "idle", "zero"):
+        return "equilibrado"
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(v):
+        return None
+    if v > 50.0:
+        return "exportando"
+    if v < -50.0:
+        return "importando"
+    return "equilibrado"
+
+
+def excedente_pelo_medidor(
+    medidor_w: float | None,
+    anenji_grid_in_w: float | None,
+    direcao: str | None,
+    corrente_carga_real_a: float | None,
+    tensao_v: float,
+    eficiencia: float = EFICIENCIA_CARREGADOR_AC,
+    margem_w: float = MARGEM_ANTI_IMPORT_W,
+    corrente_min_a: float = 5.0,
+) -> tuple[float | None, str]:
+    """Calcula o excedente DC disponível para a bateria a partir do medidor da entrada.
+
+    Invariante física (microinversores antes da entrada AC do Anenji):
+    * Se ``|P_medidor| > P_anenji_grid_in + 100 W``, é fisicamente impossível
+      estar importando: todo o excesso está sendo exportado, mesmo que o sensor
+      de direção esteja defasado pelo ``solarman``.
+    * Na zona ``|P_medidor| <= P_anenji_grid_in + 100 W``, usa a direção
+      confirmada: acima do piso mínimo (``> corrente_min_a``), importação
+      ``> 150 W`` sinaliza ``importando_critico`` para descer degrau rápido;
+      já no piso mínimo (``<= corrente_min_a``), tolera complemento leve até
+      ``IMPORTACAO_CRITICA_PISO_W`` (250 W) antes de sinalizar corte rápido.
+    """
+    if medidor_w is None or not math.isfinite(medidor_w):
+        return None, "indisponivel"
+    p_med = abs(medidor_w)
+    tensao = max(tensao_v, 40.0)
+    i_real = max(0.0, corrente_carga_real_a or 0.0)
+    p_bat_dc = i_real * tensao
+    p_bat_ac = p_bat_dc / eficiencia
+
+    # Invariante física: exportação garantida independente do sensor de direção
+    if (
+        anenji_grid_in_w is not None
+        and math.isfinite(anenji_grid_in_w)
+        and p_med > max(0.0, anenji_grid_in_w) + MARGEM_INVARIANTE_EXPORT_W
+    ):
+        excedente_ac = p_bat_ac + p_med - margem_w
+        return round(max(0.0, excedente_ac * eficiencia), 1), "exportando_invariante"
+
+    dir_norm = _normalizar_direcao(direcao)
+    if dir_norm == "importando":
+        excedente_ac = p_bat_ac - p_med - margem_w
+        no_piso = i_real <= corrente_min_a + 0.5
+        limiar = IMPORTACAO_CRITICA_PISO_W if no_piso else LIMIAR_IMPORTACAO_CRITICA_W
+        fluxo = "importando_critico" if p_med > limiar else "importando"
+        return round(max(0.0, excedente_ac * eficiencia), 1), fluxo
+    if dir_norm == "exportando":
+        excedente_ac = p_bat_ac + p_med - margem_w
+        return round(max(0.0, excedente_ac * eficiencia), 1), "exportando"
+    if dir_norm == "equilibrado":
+        excedente_ac = p_bat_ac - margem_w
+        return round(max(0.0, excedente_ac * eficiencia), 1), "equilibrado"
+    return None, "ambiguo"
+
+
+def importacao_critica_ativa(
+    amostras_medidor: list[tuple[datetime, float, str]],
+    agora: datetime,
+    janela_import_s: float = 65.0,
+) -> bool:
+    """True se há 2 leituras consecutivas de importação crítica na janela rápida."""
+    rapidas = [
+        s for s in amostras_medidor if (agora - s[0]).total_seconds() <= janela_import_s
+    ]
+    return len(rapidas) >= 2 and all(s[2] == "importando_critico" for s in rapidas[-2:])
+
+
+def combinar_excedentes(
+    amostras_solar: list[tuple[datetime, float]],
+    amostras_medidor: list[tuple[datetime, float, str]],
+    agora: datetime,
+    janela_longa_min: float = 10.0,
+    janela_curta_min: float = 3.0,
+    janela_import_s: float = 65.0,
+) -> float | None:
+    """Combina o excedente solar (feedforward) com o medidor real (malha fechada).
+
+    * Sem amostras recentes do medidor: comportamento 100% igual ao anterior.
+    * Importação crítica confirmada (2 amostras consecutivas na janela rápida):
+      reduz/corta imediatamente sem esperar a média de 3 min.
+    * Exportação garantida pela invariante física: confia no medidor mesmo acima
+      do ``solarman`` defasado.
+    * Zona não-invariante: usa ``min(medidor, solar)`` para nunca acelerar carga
+      por um falso flip de direção durante nuvens.
+    """
+    medias_solar = []
+    for mins in (janela_longa_min, janela_curta_min):
+        v = [w for t, w in amostras_solar if (agora - t).total_seconds() <= mins * 60.0]
+        if v:
+            medias_solar.append(sum(v) / len(v))
+    exc_solar = min(medias_solar) if medias_solar else None
+
+    med_curtas = [
+        s for s in amostras_medidor if (agora - s[0]).total_seconds() <= janela_curta_min * 60.0
+    ]
+    if not med_curtas:
+        return exc_solar
+
+    # Corte rápido em importação crítica confirmada (2 leituras consecutivas ~30–60 s)
+    if importacao_critica_ativa(med_curtas, agora, janela_import_s):
+        rapidas = [s for s in med_curtas if (agora - s[0]).total_seconds() <= janela_import_s]
+        w_med = min(s[1] for s in rapidas[-2:])
+        return min(w_med, exc_solar) if exc_solar is not None else w_med
+
+    med_longas = [
+        s[1] for s in amostras_medidor if (agora - s[0]).total_seconds() <= janela_longa_min * 60.0
+    ]
+    exc_med = min(
+        sum(s[1] for s in med_curtas) / len(med_curtas),
+        sum(med_longas) / len(med_longas),
+    )
+    if med_curtas[-1][2] == "exportando_invariante":
+        return exc_med
+    return min(exc_med, exc_solar) if exc_solar is not None else exc_med
 
 
 def perfil_mediano(amostras: list[tuple[int, float]]) -> dict[int, float]:
@@ -160,6 +311,7 @@ class EntradaCarga:
     permitida: bool = True
     usar_rede: bool = False  # só no teste de saúde: carga garantida mesmo sem sol
     corrente_reserva: int = 0  # > 0: abaixo da reserva, carrega pela rede ao menos nesta corrente
+    importacao_critica: bool = False  # 2 leituras consecutivas de importação crítica no medidor
     passo: int = 5
 
 
@@ -255,7 +407,26 @@ def decidir(est: EstadoCarga, e: EntradaCarga) -> DecisaoCarga:
                 d.plano_a = float(teto)
                 d.motivo = "seguindo o excedente" if not e.distribuir else "passou da hora meta: todo o excedente"
             limite_exc = (e.excedente_w / tensao + TOLERANCIA_EXCEDENTE_A) if e.excedente_w is not None else 0.0
-            limite_fisico = min(_degrau_abaixo(limite_exc, e.passo), _degrau_abaixo(teto, e.passo))
+            teto_degrau = _degrau_abaixo(teto, e.passo)
+            limite_fisico = min(_degrau_abaixo(limite_exc, e.passo), teto_degrau)
+            # Histerese exclusiva do piso mínimo (ex.: 5 A): o inversor não tem
+            # degrau entre 0 e corrente_min, então evita cortar em quedas leves
+            # de sol sem permitir importação nos degraus maiores (>= 10 A).
+            carregando_agora = e.fonte_atual == FONTE_SOL_E_REDE
+            no_piso_critico = e.importacao_critica and (
+                e.corrente_atual is None or e.corrente_atual <= e.corrente_min
+            )
+            if limite_fisico < e.corrente_min <= teto_degrau and not no_piso_critico:
+                limiar_piso = e.corrente_min * (
+                    PISO_FATOR_MANTER if carregando_agora else PISO_FATOR_LIGAR
+                )
+                if limite_exc >= limiar_piso:
+                    limite_fisico = e.corrente_min
+                    d.motivo = (
+                        "piso mínimo mantido (pequeno complemento da rede)"
+                        if carregando_agora
+                        else "piso mínimo iniciado (>= 70% em excedente solar)"
+                    )
             degrau_plano = _degrau_acima(d.plano_a, e.passo)
             atual = e.corrente_atual
             if atual and atual <= limite_fisico:

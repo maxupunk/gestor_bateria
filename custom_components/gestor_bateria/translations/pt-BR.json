@@ -64,6 +64,8 @@
             "name": "Solar e previsão",
             "data": {
               "excedente": "Excedente solar para a bateria (W)",
+              "medidor_rede_potencia": "Potência no medidor da entrada |P| (W, opcional)",
+              "medidor_rede_direcao": "Direção do fluxo da rede ou potência líquida assinada (opcional)",
               "producao_solar": "Produção solar (W)",
               "previsao_hoje": "Previsão solar de hoje (kWh)",
               "previsao_potencia": "Previsão solar agora (W)"
@@ -196,6 +198,8 @@
             "name": "Solar e previsão",
             "data": {
               "excedente": "Excedente solar para a bateria (W)",
+              "medidor_rede_potencia": "Potência no medidor da entrada |P| (W, opcional)",
+              "medidor_rede_direcao": "Direção do fluxo da rede ou potência líquida assinada (opcional)",
               "producao_solar": "Produção solar (W)",
               "previsao_hoje": "Previsão solar de hoje (kWh)",
               "previsao_potencia": "Previsão solar agora (W)"

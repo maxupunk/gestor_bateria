@@ -42,6 +42,23 @@ class TestOCV(unittest.TestCase):
             self.assertGreaterEqual(soc, anterior)
             anterior = soc
 
+    def test_rejeita_ocv_fora_da_faixa_fisica(self):
+        # Bug real de 30/12: leitura espúria de 8,8 V não pode virar SoC 0%.
+        self.assertFalse(ocv.tensao_valida(8.8, 15))
+        self.assertFalse(ocv.tensao_valida(0.0, 15))
+        self.assertFalse(ocv.tensao_valida(60.0, 15))
+        self.assertTrue(ocv.tensao_valida(46.5, 15))
+        with self.assertRaises(ValueError):
+            ocv.soc_por_ocv(8.8, 15)
+        with self.assertRaises(ValueError):
+            ocv.soc_por_ocv(60.0, 15)
+
+    def test_ocv_abaixo_de_290v_por_celula_nao_tem_alta_confianca(self):
+        # 42,0 V em 15S = 2,80 V/cél (dentro da faixa física, mas saturada abaixo da tabela).
+        soc, sigma = ocv.soc_por_ocv(42.0, 15)
+        self.assertEqual(soc, 0.0)
+        self.assertGreaterEqual(sigma, ocv.SIGMA_FORA_TABELA)
+
 
 class TestCapacidade(unittest.TestCase):
     def test_carga_entre_joelhos_09_12(self):
@@ -92,6 +109,49 @@ class TestCapacidade(unittest.TestCase):
         self.assertAlmostEqual(cap, 598, delta=6)
         self.assertGreater(sigma, 0)
 
+    def test_combinar_descarta_outlier_com_sigma_pequeno(self):
+        # Amostra corrompida 81 ± 3 Ah (sigma artificialmente baixo) não pode dominar 1/sigma².
+        e = capacidade.Estimativa
+        lista = [e(560, 20, 80, "d", 448, "x"), e(558, 18, 80, "d", 446, "x"),
+                 e(81, 3, 100, "d", 81, "ocv_bug")]
+        cap, _ = capacidade.combinar(lista)
+        self.assertAlmostEqual(cap, 559, delta=5)
+
+    def test_estimar_rejeita_capacidade_implausivel_frente_nominal(self):
+        topo = Ancora(TOPO, 100.0, 2.0, 0.0, 0.0, T0.isoformat(), "sync")
+        fundo = Ancora(FUNDO, 0.0, 1.5, 81.0, 0.0, T0.isoformat(), "ocv_bug")
+        est, motivo = capacidade.estimar(topo, fundo, nominal_ah=600.0)
+        self.assertIsNone(est)
+        self.assertIn("plausível", motivo)
+        self.assertFalse(capacidade.capacidade_plausivel(81.0, 600.0))
+        self.assertFalse(capacidade.capacidade_plausivel(1200.0, 600.0))
+        self.assertTrue(capacidade.capacidade_plausivel(558.2, 600.0))
+        self.assertTrue(capacidade.capacidade_plausivel(720.0, 800.0))
+
+    def test_arquivar_se_banco_mudou(self):
+        dados = {
+            "nominal_ah_referencia": 600.0,
+            "estimativas": [{"capacidade_ah": 558.2, "sigma_ah": 15.0}],
+            "ancora_topo": {"soc": 100.0},
+            "ancora_fundo": {"soc": 15.0},
+            "ultimo_resultado": {"capacidade_ah": 558.2},
+        }
+        # Variação <= 5% não arquiva
+        arq, _, _ = capacidade.arquivar_se_banco_mudou(dados, 620.0, T0.isoformat())
+        self.assertFalse(arq)
+        self.assertEqual(len(dados["estimativas"]), 1)
+        # Expansão 600 -> 800 Ah arquiva e limpa estimativas/âncoras
+        arq, ref_ant, qtd = capacidade.arquivar_se_banco_mudou(dados, 800.0, T0.isoformat())
+        self.assertTrue(arq)
+        self.assertEqual(ref_ant, 600.0)
+        self.assertEqual(qtd, 1)
+        self.assertEqual(dados["estimativas"], [])
+        self.assertNotIn("ancora_topo", dados)
+        self.assertNotIn("ancora_fundo", dados)
+        self.assertNotIn("ultimo_resultado", dados)
+        self.assertEqual(dados["nominal_ah_referencia"], 800.0)
+        self.assertEqual(len(dados["estimativas_arquivadas"]), 1)
+
     def test_incerteza_esperada(self):
         s20 = capacidade.incerteza_esperada(20, ocv.sigma_soc_em(20, 15))
         s50 = capacidade.incerteza_esperada(50, ocv.sigma_soc_em(50, 15))
@@ -124,6 +184,20 @@ class TestLimites(unittest.TestCase):
         j = limites.calcular_janela(limites.MODO_LONGEVIDADE, **self.kw(necessidade_pct=70))
         self.assertEqual(j.carga_max, 80.0)
         self.assertEqual(j.descarga_min, 15.0)
+
+    def test_longevidade_com_reserva_sobe_teto_e_preserva_autonomia(self):
+        # Antes: 20 + 35 + 10 = 65%, depois reserva subia piso para 35% -> 35–65% (só 30% útil).
+        # Agora: piso_efetivo = 35% entra no cálculo do teto -> 35 + 35 + 10 = 80% (35–80%).
+        j = limites.calcular_janela(
+            limites.MODO_LONGEVIDADE, **self.kw(necessidade_pct=35, reserva_pct=35)
+        )
+        self.assertEqual((j.carga_max, j.descarga_min), (80.0, 35.0))
+        self.assertIn("reserva de 35%", j.motivo)
+        # Com demanda pesada e reserva ativa, o piso não desce abaixo da reserva.
+        j2 = limites.calcular_janela(
+            limites.MODO_LONGEVIDADE, **self.kw(necessidade_pct=60, reserva_pct=35)
+        )
+        self.assertEqual((j2.carga_max, j2.descarga_min), (80.0, 35.0))
 
     def test_sincronizacao_sobe_teto(self):
         j = limites.calcular_janela(limites.MODO_LONGEVIDADE, sincronizacao_pendente=True,
@@ -280,6 +354,23 @@ class TestDetectorRepouso(unittest.TestCase):
         d.atualizar(T0 + timedelta(hours=1), 12.0, 47.0)
         self.assertEqual(d.horas(T0 + timedelta(hours=2)), 0.0)
 
+    def test_ignora_tensao_fora_da_faixa_fisica(self):
+        v_min, v_max = ocv.faixa_tensao_valida(15)
+        d = teste.DetectorRepouso(v_min=v_min, v_max=v_max)
+        t = T0
+        # Só leituras inválidas (8,8 V) jamais geram OCV ou iniciam repouso.
+        for _ in range(130):
+            d.atualizar(t, 0.0, 8.8)
+            t += timedelta(minutes=1)
+        self.assertEqual(d.horas(t), 0.0)
+        self.assertIsNone(d.ocv(t, 2.0))
+        # Leituras válidas com glitches pontuais de 8,8 V no meio mantêm a OCV correta.
+        for i in range(130):
+            v = 8.8 if i % 20 == 0 else 48.4
+            d.atualizar(t, 0.0, v)
+            t += timedelta(minutes=1)
+        self.assertEqual(d.ocv(t, 2.0), 48.4)
+
 
 # excedente típico medido (W médios por hora), dezembro/2026
 PERFIL = {7: 800, 8: 1600, 9: 2350, 10: 2650, 11: 2700, 12: 2750, 13: 2550, 14: 1050, 15: 70, 16: 30}
@@ -365,6 +456,170 @@ class TestCargaDistribuida(unittest.TestCase):
     def test_seguir_excedente_sem_distribuir(self):
         d = carga.decidir(carga.EstadoCarga(), self.entrada(10, 60, distribuir=False, corrente_atual=20))
         self.assertEqual(d.alvo_a, 40)
+
+    def test_sem_vies_de_importacao_tolerancia_zero(self):
+        # Acima do piso mínimo: 700 W / 51 V = 13,7 A -> 10 A (nunca sobe para 15 A importando).
+        # 480 W / 51 V = 9,4 A -> 5 A (nunca sobe para 10 A importando).
+        self.assertEqual(carga.TOLERANCIA_EXCEDENTE_A, 0.0)
+        d = carga.decidir(carga.EstadoCarga(), self.entrada(11, 30, excedente_w=700, distribuir=False))
+        self.assertEqual(d.alvo_a, 10)
+        d2 = carga.decidir(carga.EstadoCarga(), self.entrada(11, 30, excedente_w=480, distribuir=False))
+        self.assertEqual(d2.alvo_a, 5)
+
+    def test_histerese_piso_minimo_5a(self):
+        # Saindo de OnlySolar: precisa >= 70% de 5 A (3,5 A ≈ 178,5 W em 51 V) para iniciar 5 A.
+        d_nao_liga = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=150, distribuir=False, fonte_atual=carga.FONTE_SO_SOL),
+        )
+        self.assertEqual(d_nao_liga.alvo_a, 0)
+        self.assertIsNone(d_nao_liga.fonte)
+
+        d_liga = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=185, distribuir=False, fonte_atual=carga.FONTE_SO_SOL),
+        )
+        self.assertEqual(d_liga.alvo_a, 5)
+        self.assertEqual(d_liga.fonte, carga.FONTE_SOL_E_REDE)
+
+        # Já carregando em SolarAndUtility: mantém 5 A até >= 40% (2,0 A ≈ 102 W em 51 V).
+        d_mantem = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=120, distribuir=False, corrente_atual=5,
+                         fonte_atual=carga.FONTE_SOL_E_REDE),
+        )
+        self.assertEqual(d_mantem.alvo_a, 5)
+        self.assertIsNone(d_mantem.fonte)
+
+        # Abaixo de 40% (< 2,0 A ≈ 102 W): corta para OnlySolar.
+        d_corta_sol = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=90, distribuir=False, corrente_atual=5,
+                         fonte_atual=carga.FONTE_SOL_E_REDE),
+        )
+        self.assertEqual(d_corta_sol.alvo_a, 0)
+        self.assertEqual(d_corta_sol.fonte, carga.FONTE_SO_SOL)
+
+        # No piso 5 A com importação crítica confirmada (> 250 W): corta mesmo se excedente_w >= 2 A.
+        d_corta_imp = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=130, distribuir=False, corrente_atual=5,
+                         fonte_atual=carga.FONTE_SOL_E_REDE, importacao_critica=True),
+        )
+        self.assertEqual(d_corta_imp.alvo_a, 0)
+        self.assertEqual(d_corta_imp.fonte, carga.FONTE_SO_SOL)
+
+        # Acima do piso (15 A) com importação crítica e excedente de 130 W (~2,5 A): desce para 5 A antes de desligar.
+        d_desce = carga.decidir(
+            carga.EstadoCarga(),
+            self.entrada(11, 30, excedente_w=130, distribuir=False, corrente_atual=15,
+                         fonte_atual=carga.FONTE_SOL_E_REDE, importacao_critica=True),
+        )
+        self.assertEqual(d_desce.alvo_a, 5)
+        self.assertEqual(d_desce.corrente, 5)
+        self.assertIsNone(d_desce.fonte)
+
+    def test_medidor_limiar_importacao_piso_vs_degraus_altos(self):
+        # No piso 5 A (~281 W AC), importando 150 W (<= 250 W): NÃO é importação crítica e mantém ~116 W DC (> 2 A).
+        exc_piso, fluxo_piso = carga.excedente_pelo_medidor(
+            medidor_w=150.0,
+            anenji_grid_in_w=600.0,
+            direcao="importing",
+            corrente_carga_real_a=5.0,
+            tensao_v=50.0,
+            corrente_min_a=5.0,
+        )
+        self.assertEqual(fluxo_piso, "importando")
+        self.assertGreater(exc_piso, 100.0)
+
+        # No piso 5 A, importando 280 W (> 250 W): é importação crítica e zera excedente.
+        exc_crit, fluxo_crit = carga.excedente_pelo_medidor(
+            medidor_w=280.0,
+            anenji_grid_in_w=600.0,
+            direcao="importing",
+            corrente_carga_real_a=5.0,
+            tensao_v=50.0,
+            corrente_min_a=5.0,
+        )
+        self.assertEqual(fluxo_crit, "importando_critico")
+        self.assertAlmostEqual(exc_crit, 0.8, delta=1.5)
+
+        # Em 15 A (acima do piso), importando 180 W (> 150 W): já é importação crítica para descer degrau rápido.
+        _, fluxo_alto = carga.excedente_pelo_medidor(
+            medidor_w=180.0,
+            anenji_grid_in_w=1200.0,
+            direcao="importing",
+            corrente_carga_real_a=15.0,
+            tensao_v=50.0,
+            corrente_min_a=5.0,
+        )
+        self.assertEqual(fluxo_alto, "importando_critico")
+
+        # Em 10 A exportando 50 W: não derruba para 5 A (excedente real continua >= 10 A).
+        exc_10a, fluxo_10a = carga.excedente_pelo_medidor(
+            medidor_w=50.0,
+            anenji_grid_in_w=900.0,
+            direcao="exporting",
+            corrente_carga_real_a=10.0,
+            tensao_v=51.0,
+            corrente_min_a=5.0,
+        )
+        self.assertEqual(fluxo_10a, "exportando")
+        self.assertGreaterEqual(exc_10a / 51.0, 10.0)
+
+    def test_medidor_invariante_exportacao_ignora_direcao_errada(self):
+        # |P_medidor| = 2170 W > P_anenji_grid_in (1400 W) + 100 W -> exportação fisicamente garantida
+        # mesmo que o sensor de direção diga 'importing' por lag do solarman.
+        exc, fluxo = carga.excedente_pelo_medidor(
+            medidor_w=2170.0,
+            anenji_grid_in_w=1400.0,
+            direcao="importing",
+            corrente_carga_real_a=15.0,
+            tensao_v=51.0,
+        )
+        self.assertEqual(fluxo, "exportando_invariante")
+        # P_bat_dc = 765 W -> P_bat_ac = 859,6 W; exc_ac = 859,6 + 2170 - 100 = 2929,6 W -> dc ~ 2607 W
+        self.assertGreater(exc, 2500.0)
+
+    def test_medidor_nuvem_1457_importacao_critica_zera_excedente(self):
+        # Caso real 01/01 14:57: carregando 14 A (~697 W DC), medidor importando 1335 W.
+        exc, fluxo = carga.excedente_pelo_medidor(
+            medidor_w=1335.0,
+            anenji_grid_in_w=1600.0,
+            direcao="importing",
+            corrente_carga_real_a=14.0,
+            tensao_v=49.8,
+        )
+        self.assertEqual(fluxo, "importando_critico")
+        self.assertEqual(exc, 0.0)
+
+    def test_combinar_excedentes_corte_rapido_importacao_e_fallback(self):
+        # Sem medidor -> fallback 100% compatível com solar
+        solar = [(T0 - timedelta(seconds=60), 1500.0), (T0, 1500.0)]
+        self.assertEqual(carga.combinar_excedentes(solar, [], T0), 1500.0)
+
+        # 2 amostras consecutivas de importação crítica na janela rápida cortam imediatamente para 0 W
+        # mesmo com solarman atrasado marcando 1500 W e amostras anteriores de exportação.
+        med = [
+            (T0 - timedelta(seconds=120), 1400.0, "exportando"),
+            (T0 - timedelta(seconds=30), 0.0, "importando_critico"),
+            (T0, 0.0, "importando_critico"),
+        ]
+        self.assertEqual(carga.combinar_excedentes(solar, med, T0), 0.0)
+
+        # Exportação provada pela invariante física supera solarman atrasado.
+        med_inv = [
+            (T0 - timedelta(seconds=30), 2500.0, "exportando_invariante"),
+            (T0, 2500.0, "exportando_invariante"),
+        ]
+        self.assertEqual(carga.combinar_excedentes(solar, med_inv, T0), 2500.0)
+
+        # Zona não-invariante ('exportando'): nunca acelera acima do solarman por falso flip.
+        med_amb = [
+            (T0 - timedelta(seconds=30), 2500.0, "exportando"),
+            (T0, 2500.0, "exportando"),
+        ]
+        self.assertEqual(carga.combinar_excedentes(solar, med_amb, T0), 1500.0)
 
     def test_slots_alinhados_ao_quarto_de_hora(self):
         slots = carga.slots_excedente({11: 1020, 12: 2040}, 11.9, 12.5, 1.0, None, 51.0)

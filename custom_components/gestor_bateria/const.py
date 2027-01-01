@@ -29,8 +29,10 @@ ENTIDADES_PADRAO: dict[str, str] = {
     "bloqueio_termico": "input_boolean.inversor_bloqueio_termico_critico",
     "teto_termico": "input_number.inversor_limite_termico_carga",
     "script_notificar": "script.notificar_casa",
-    # carga distribuída
+    # carga distribuída / zero-export
     "excedente": "sensor.solar_excedente_disponivel_carga",  # W DC disponíveis para a bateria
+    "medidor_rede_potencia": "sensor.garagem_geral_casa_medidor_power",  # |P| W no medidor da entrada (sem sinal)
+    "medidor_rede_direcao": "sensor.geral_casa_fluxo_direcao",  # exporting/importing ou potência líquida assinada
     "producao_solar": "sensor.solar_producao_total",
     "previsao_hoje": "sensor.energy_production_today_2",  # Forecast.Solar, kWh
     "previsao_potencia": "sensor.power_production_now_2",  # Forecast.Solar, W (histórico calibra a previsão)
@@ -105,5 +107,8 @@ GRUPOS_ENTIDADES: dict[str, tuple[str, ...]] = {
         "corrente_min_cfg", "corrente_max_cfg",
     ),
     "administracao": ("modo_operacao", "gestao_automatica", "bloqueio_termico", "teto_termico", "script_notificar"),
-    "solar": ("excedente", "producao_solar", "previsao_hoje", "previsao_potencia"),
+    "solar": (
+        "excedente", "medidor_rede_potencia", "medidor_rede_direcao",
+        "producao_solar", "previsao_hoje", "previsao_potencia",
+    ),
 }

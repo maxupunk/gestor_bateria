@@ -46,7 +46,29 @@ LFP_OCV_DESCARGA: tuple[tuple[float, float], ...] = (
 # Incertezas (1 desvio-padrão) usadas no cálculo.
 SIGMA_MODELO_V_CELULA = 0.008  # histerese + temperatura + dispersão entre células
 SIGMA_SOC_MINIMO = 1.5  # piso: a curva real de cada banco difere da tabela
+SIGMA_FORA_TABELA = 15.0  # abaixo de 2,90 V/cél ou acima de 3,40 V/cél: saturado, não dar alta confiança
 RESOLUCAO_PADRAO_V = 0.1  # resolução da tensão do banco lida no inversor
+
+# Faixa física plausível de células LiFePO4 em circuito aberto.
+# Abaixo de 2,50 V/cél (37,5 V em 15S) o BMS já cortou; leituras como 8,8 V
+# indicam falha de comunicação/parse e jamais podem virar SoC = 0%.
+V_CELULA_MIN_VALIDA = 2.50
+V_CELULA_MAX_VALIDA = 3.65
+
+
+def faixa_tensao_valida(celulas: int) -> tuple[float, float]:
+    """Retorna (v_min, v_max) fisicamente válidos para o banco LFP."""
+    if celulas <= 0:
+        raise ValueError("celulas deve ser > 0")
+    return round(V_CELULA_MIN_VALIDA * celulas, 2), round(V_CELULA_MAX_VALIDA * celulas, 2)
+
+
+def tensao_valida(v_banco: float | None, celulas: int) -> bool:
+    """True se ``v_banco`` está dentro da faixa física de células LiFePO4."""
+    if v_banco is None or celulas <= 0 or not math.isfinite(v_banco):
+        return False
+    v_cel = v_banco / celulas
+    return V_CELULA_MIN_VALIDA <= v_cel <= V_CELULA_MAX_VALIDA
 
 
 def _interp_soc(v_cel: float) -> float:
@@ -92,8 +114,18 @@ def soc_por_ocv(
     """Converte a OCV do banco em (SoC %, incerteza 1σ em pontos de %)."""
     if celulas <= 0:
         raise ValueError("celulas deve ser > 0")
-    soc = _interp_soc(v_banco / celulas)
-    return round(soc, 2), round(sigma_soc_em(soc, celulas, resolucao_v), 2)
+    if not tensao_valida(v_banco, celulas):
+        v_min, v_max = faixa_tensao_valida(celulas)
+        raise ValueError(
+            f"OCV fora da faixa física LFP: {v_banco} V para {celulas}S "
+            f"(esperado {v_min}–{v_max} V)"
+        )
+    v_cel = v_banco / celulas
+    soc = _interp_soc(v_cel)
+    sigma = sigma_soc_em(soc, celulas, resolucao_v)
+    if v_cel < LFP_OCV_DESCARGA[0][1] or v_cel > LFP_OCV_DESCARGA[-1][1]:
+        sigma = max(sigma, SIGMA_FORA_TABELA)
+    return round(soc, 2), round(sigma, 2)
 
 
 def ocv_por_soc(soc: float, celulas: int) -> float:

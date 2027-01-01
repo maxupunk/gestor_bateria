@@ -64,6 +64,8 @@
             "name": "Solar and forecast",
             "data": {
               "excedente": "Solar surplus for the battery (W)",
+              "medidor_rede_potencia": "Grid entry meter power |P| (W, optional)",
+              "medidor_rede_direcao": "Grid flow direction or signed net power (optional)",
               "producao_solar": "Solar production (W)",
               "previsao_hoje": "Solar forecast today (kWh)",
               "previsao_potencia": "Solar forecast now (W)"
@@ -196,6 +198,8 @@
             "name": "Solar and forecast",
             "data": {
               "excedente": "Solar surplus for the battery (W)",
+              "medidor_rede_potencia": "Grid entry meter power |P| (W, optional)",
+              "medidor_rede_direcao": "Grid flow direction or signed net power (optional)",
               "producao_solar": "Solar production (W)",
               "previsao_hoje": "Solar forecast today (kWh)",
               "previsao_potencia": "Solar forecast now (W)"
